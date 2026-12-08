@@ -3615,8 +3615,10 @@ private slots:
             dialog.realizedPageForTest(QStringLiteral("PA Gain")));
         QVERIFY(paGain != nullptr);
         QDoubleSpinBox* const gain20 = paGain->gainSpinForTest(Band::Band20m);
-        QCheckBox* const autoCal = paGain->autoCalibrateCheckForTest();
+        QGroupBox* const autoCal = paGain->calibrationPanelForTest();
         QVERIFY(gain20 && autoCal);
+        // The calibration keys the Core's radio: a remote window hides it.
+        QVERIFY(!autoCal->isVisibleTo(paGain));
         // Closed until the version 6 gate is pushed, with the Core reason.
         QVERIFY(!gain20->isEnabled());
         QCOMPARE(gain20->toolTip(), IStationLink::transmitSettingsUnavailableReason());
@@ -3627,9 +3629,11 @@ private slots:
         dialog.setTransmitSettingsPermitted(false, QStringLiteral("The radio is on the air. Try again when it stops."), 6);
         QVERIFY(!gain20->isEnabled());
 
-        // A Core that permits transmit opens the sweep.
+        // A Core that permits transmit lifts the keying gate; the panel
+        // stays hidden in a remote window.
         dialog.setTransmitPermitted(true);
         QVERIFY(autoCal->isEnabled());
+        QVERIFY(!autoCal->isVisibleTo(paGain));
 
         // Local direct mode: the same radio's PA pages are live, no reason.
         RadioModel local;

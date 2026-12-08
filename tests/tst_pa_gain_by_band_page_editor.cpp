@@ -25,7 +25,7 @@
 //   - adjustSpinForTest(Band,int) — return the [band, step] adjust spinbox
 //   - maxPowerSpinForTest(Band)   — return the per-band max-power spinbox
 //   - useMaxPowerCheckForTest(Band) — return the per-band use-max checkbox
-//   - autoCalibrateCheckForTest() — return the chkAutoPACalibrate
+//   - calibrationPanelForTest()   — return the PA gain calibration panel
 //   - newCalCheckForTest()        — return chkPAValues "New Cal" checkbox
 //   - newButtonForTest() / copyButtonForTest() / deleteButtonForTest()
 //   - resetButtonForTest()
@@ -115,7 +115,7 @@ private slots:
     void delete_button_refuses_last_remaining_profile();
     void delete_button_removes_other_profile();
     void reset_defaults_regenerates_canonical_values();
-    void auto_cal_checkbox_present_and_toggleable();
+    void calibration_panel_present_with_band_ticks();
     void warning_label_visible_when_profile_diverges();
     void gain_spinbox_bounds_match_thetis_minimum_38_8();  // issue #199
     void on_air_locks_profiles_and_other_bands_like_thetis();
@@ -470,24 +470,21 @@ void TstPaGainByBandPageEditor::reset_defaults_regenerates_canonical_values()
 }
 
 // ---------------------------------------------------------------------------
-// 12. Auto-calibrate checkbox is present and toggleable. Phase 7 wires the
-//     actual sweep flow; Phase 6 only verifies the checkbox renders.
+// 12. The PA gain calibration panel is present, with one tick per band
+//     from 160 m to 6 m. tst_pa_gain_by_band_page_auto_cal covers the run.
 // ---------------------------------------------------------------------------
-void TstPaGainByBandPageEditor::auto_cal_checkbox_present_and_toggleable()
+void TstPaGainByBandPageEditor::calibration_panel_present_with_band_ticks()
 {
     RadioModel model;
     primeModelWithProfiles(model);
 
     PaGainByBandPage page(&model);
 
-    auto* check = page.autoCalibrateCheckForTest();
-    QVERIFY2(check != nullptr,
-             "PaGainByBandPage must own a chkAutoPACalibrate checkbox");
-
-    check->setChecked(true);
-    QVERIFY(check->isChecked());
-    check->setChecked(false);
-    QVERIFY(!check->isChecked());
+    QVERIFY2(page.calibrationPanelForTest() != nullptr,
+             "PaGainByBandPage must own the PA gain calibration panel");
+    QVERIFY(page.calibrationBandCheckForTest(Band::Band160m) != nullptr);
+    QVERIFY(page.calibrationBandCheckForTest(Band::Band6m) != nullptr);
+    QVERIFY(page.calibrationBandCheckForTest(Band::GEN) == nullptr);
 }
 
 // ---------------------------------------------------------------------------
@@ -604,7 +601,7 @@ void TstPaGainByBandPageEditor::on_air_locks_profiles_and_other_bands_like_theti
         QCOMPARE(page.gainSpinForTest(band)->isEnabled(), open);
         QCOMPARE(page.maxPowerSpinForTest(band)->isEnabled(), open);
         QCOMPARE(page.useMaxPowerCheckForTest(band)->isEnabled(), open);
-        for (int step = 0; step < PaGainByBandPage::kAutoCalDriveSteps; ++step) {
+        for (int step = 0; step < PaGainByBandPage::kDriveSteps; ++step) {
             QCOMPARE(page.adjustSpinForTest(band, step)->isEnabled(), open);
         }
     }

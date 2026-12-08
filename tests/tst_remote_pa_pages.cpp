@@ -44,6 +44,7 @@
 #include <QCoreApplication>
 #include <QDoubleSpinBox>
 #include <QFile>
+#include <QGroupBox>
 #include <QLabel>
 #include <QListWidget>
 #include <QPushButton>
@@ -450,8 +451,10 @@ void TstRemotePaPages::remotePaGainPageShowsAndChangesTheCoresBank()
     QComboBox* combo = page.profileComboForTest();
     QDoubleSpinBox* gain20 = page.gainSpinForTest(Band::Band20m);
     QDoubleSpinBox* max20 = page.maxPowerSpinForTest(Band::Band20m);
-    QCheckBox* autoCal = page.autoCalibrateCheckForTest();
+    QGroupBox* autoCal = page.calibrationPanelForTest();
     QVERIFY(combo && gain20 && max20 && autoCal);
+    // The calibration keys the Core's radio: a remote window never shows it.
+    QVERIFY(!autoCal->isVisibleTo(&page));
 
     // Closed until the dialog pushes the version 6 gate, with its reason.
     QVERIFY(!gain20->isEnabled());
@@ -460,12 +463,13 @@ void TstRemotePaPages::remotePaGainPageShowsAndChangesTheCoresBank()
     page.setTransmitPermitted(false, kTransmitReason);
     QVERIFY(gain20->isEnabled() && combo->isEnabled() && max20->isEnabled());
     QVERIFY(page.newButtonForTest()->isEnabled());
-    // The sweep keys the radio: it keeps the remote transmit reason.
+    // The panel keys the radio: it keeps the remote transmit reason.
     QVERIFY(!autoCal->isEnabled());
     QCOMPARE(autoCal->toolTip(), kTransmitReason);
     // A capability pass does not reopen it.
     page.applyCapabilityVisibility(s.window.boardCapabilities());
     QVERIFY(!autoCal->isEnabled());
+    QVERIFY(!autoCal->isVisibleTo(&page));
     QVERIFY(gain20->isEnabled());
 
     // The Core's values.
