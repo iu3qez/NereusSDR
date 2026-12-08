@@ -42,6 +42,10 @@ public:
     // Empty when `model`'s radio and Core can run a calibration now,
     // otherwise the reason it cannot.
     static QString availabilityRefusal(const RadioModel& model);
+    // Empty when `model` is a local, transmit-capable radio other than the
+    // HL2, otherwise the reason it is not. Board flags and the connection
+    // are not checked.
+    static QString radioRefusal(const RadioModel& model);
 
     // Starts a run over `bands`. Empty when it started, otherwise the
     // reason it did not.

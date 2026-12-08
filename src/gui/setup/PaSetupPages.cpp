@@ -243,6 +243,7 @@
 #include "core/PaCalProfile.h"
 #include "core/PaGainProfile.h"
 #include "core/PaGainCalibrationRun.h"
+#include "core/PaGainCalibrationService.h"
 #include "core/PaProfile.h"
 #include "core/PaTempUnit.h"
 #include "core/PaProfileManager.h"
@@ -1143,11 +1144,9 @@ void PaGainByBandPage::applyCapabilityVisibility(const BoardCapabilities& caps)
         m_psWarning->setVisible(caps.hasPureSignal);
     }
 
-    // ── PA gain calibration panel visibility (D3) ────────────────────────
     // From Thetis setup.cs:19920 [v2.10.3.15] //N1GP G2E added:
     //   chkAutoPACalibrate.Visible = false;  (in ANAN_G2E case)
     // G2E sets allowsAutoPaCalibrate=false; all other boards default true.
-    // The panel is also hidden in a remote window and on the HL2.
     if (m_calPanel) {
         m_calPanel->setVisible(caps.allowsAutoPaCalibrate && calibrationAllowedHere());
     }
@@ -1691,34 +1690,19 @@ void PaGainByBandPage::buildCalibrationPanel()
     connect(m_calGoButton, &QPushButton::clicked, this, [this]() {
         // Disabled until the call returns, so a second press cannot key twice.
         m_calGoButton->setEnabled(false);
-        if (RadioModel* radio = model()) {
-            radio->requestPaGainCalibrationGo();
-        }
-        refreshCalUi();
+        requestCalibration(&RadioModel::requestPaGainCalibrationGo);
     });
     connect(m_calSkipButton, &QPushButton::clicked, this, [this]() {
-        if (RadioModel* radio = model()) {
-            radio->requestPaGainCalibrationSkip();
-        }
-        refreshCalUi();
+        requestCalibration(&RadioModel::requestPaGainCalibrationSkip);
     });
     connect(m_calStopButton, &QPushButton::clicked, this, [this]() {
-        if (RadioModel* radio = model()) {
-            radio->requestPaGainCalibrationStop();
-        }
-        refreshCalUi();
+        requestCalibration(&RadioModel::requestPaGainCalibrationStop);
     });
     connect(m_calKeepButton, &QPushButton::clicked, this, [this]() {
-        if (RadioModel* radio = model()) {
-            radio->answerPaGainCalibrationKeep(true);
-        }
-        refreshCalUi();
+        requestCalibration([](RadioModel& radio) { radio.answerPaGainCalibrationKeep(true); });
     });
     connect(m_calRevertButton, &QPushButton::clicked, this, [this]() {
-        if (RadioModel* radio = model()) {
-            radio->answerPaGainCalibrationKeep(false);
-        }
-        refreshCalUi();
+        requestCalibration([](RadioModel& radio) { radio.answerPaGainCalibrationKeep(false); });
     });
 
     RadioModel* radio = model();
@@ -1730,11 +1714,15 @@ void PaGainByBandPage::buildCalibrationPanel()
 bool PaGainByBandPage::calibrationAllowedHere()
 {
     RadioModel* radio = model();
-    if (radio == nullptr) {
-        return true;
+    return radio == nullptr || PaGainCalibrationService::radioRefusal(*radio).isEmpty();
+}
+
+void PaGainByBandPage::requestCalibration(const std::function<void(RadioModel&)>& request)
+{
+    if (RadioModel* radio = model()) {
+        request(*radio);
     }
-    return radio->role() == RadioModel::Role::Local && !radio->receiveOnlyStationPolicy()
-        && radio->hardwareProfile().model != HPSDRModel::HERMESLITE;
+    refreshCalUi();
 }
 
 QVector<Band> PaGainByBandPage::tickedCalBands() const
@@ -1751,9 +1739,10 @@ QVector<Band> PaGainByBandPage::tickedCalBands() const
 bool PaGainByBandPage::confirmCalibrationLoad()
 {
 #ifdef NEREUS_BUILD_TESTS
-    if (m_hasLoadConfirmForTest) {
-        m_hasLoadConfirmForTest = false;
-        return m_loadConfirmForTest;
+    if (m_loadConfirmForTest.has_value()) {
+        const bool confirmed = *m_loadConfirmForTest;
+        m_loadConfirmForTest.reset();
+        return confirmed;
     }
 #endif
     QMessageBox box(QMessageBox::Warning, tr("PA Gain Calibration"),
@@ -1858,26 +1847,32 @@ void PaGainByBandPage::refreshCalUi()
         m_calProgressLabel->clear();
     }
 
-    const QVector<PaGainCalibrationRun::BandResult> results =
-        (run && state != CalState::Idle) ? run->results()
-                                         : QVector<PaGainCalibrationRun::BandResult>{};
-    m_calResultTable->setRowCount(int(results.size()));
-    for (int row = 0; row < results.size(); ++row) {
-        const auto& r = results[row];
-        QString status = calStatusText(r);
-        if (r.status == CalStatus::HeadroomReached) {
-            status += QStringLiteral(" (%1 W)").arg(r.fullDriveWatts, 0, 'f', 1);
-        }
-        const QStringList cells{
-            bandLabel(r.band), status,
-            QString::number(double(r.gainBefore), 'f', 2),
-            QString::number(double(r.gainAfter), 'f', 2),
-            r.fullDriveWatts > 0.0 ? QString::number(r.fullDriveWatts, 'f', 1) : QString()};
-        for (int col = 0; col < kCalColCount; ++col) {
-            m_calResultTable->setItem(row, col, new QTableWidgetItem(cells[col]));
+    QList<QStringList> rows;
+    if (run && state != CalState::Idle) {
+        for (const auto& r : run->results()) {
+            QString status = calStatusText(r);
+            if (r.status == CalStatus::HeadroomReached) {
+                status += QStringLiteral(" (%1 W)").arg(r.fullDriveWatts, 0, 'f', 1);
+            }
+            rows.append(QStringList{
+                bandLabel(r.band), status,
+                QString::number(double(r.gainBefore), 'f', 2),
+                QString::number(double(r.gainAfter), 'f', 2),
+                r.fullDriveWatts > 0.0 ? QString::number(r.fullDriveWatts, 'f', 1) : QString()});
         }
     }
-    m_calResultTable->setVisible(!results.isEmpty());
+    // The run refreshes on every meter sample while keyed; rebuild the table
+    // only when a result changed.
+    if (rows != m_calResultCells) {
+        m_calResultCells = rows;
+        m_calResultTable->setRowCount(int(rows.size()));
+        for (int row = 0; row < rows.size(); ++row) {
+            for (int col = 0; col < kCalColCount; ++col) {
+                m_calResultTable->setItem(row, col, new QTableWidgetItem(rows[row][col]));
+            }
+        }
+    }
+    m_calResultTable->setVisible(!rows.isEmpty());
 
     if (active != m_calRunActive) {
         m_calRunActive = active;

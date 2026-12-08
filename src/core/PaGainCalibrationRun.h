@@ -93,6 +93,7 @@
 #include <QVector>
 
 #include "core/NereusCoreExport.h"
+#include "core/PaProfile.h"
 #include "models/Band.h"
 
 namespace NereusSDR {
@@ -195,7 +196,7 @@ public:
     // At most this many base-gain corrections per band.
     static constexpr int kMaxBaseCorrections = 3;
     // Drive-step watts, one per adjust cell.
-    static constexpr int kDriveSteps = 9;
+    static constexpr int kDriveSteps = PaProfile::kDriveSteps;
 
     explicit PaGainCalibrationRun(PaGainCalibrationHost* host, QObject* parent = nullptr);
     ~PaGainCalibrationRun() override;

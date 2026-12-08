@@ -5266,9 +5266,6 @@ public:
     // ticked bands, answered at each band's prompts. Empty when it started,
     // otherwise the reason it did not.
     QString requestStartPaGainCalibration(const QVector<Band>& bands);
-    // Empty when a calibration can start on this radio from this window,
-    // otherwise the reason it cannot.
-    QString paGainCalibrationRefusal() const;
     void requestPaGainCalibrationGo();
     void requestPaGainCalibrationSkip();
     void requestPaGainCalibrationStop();

@@ -21766,19 +21766,11 @@ PaGainCalibrationService* RadioModel::paGainCalibrationService()
     return m_paGainCalService.get();
 }
 
-QString RadioModel::paGainCalibrationRefusal() const
-{
-    if (m_role == Role::Remote) {
-        return QStringLiteral("PA gain calibration runs only from the radio's own window.");
-    }
-    return PaGainCalibrationService::availabilityRefusal(*this);
-}
-
 QString RadioModel::requestStartPaGainCalibration(const QVector<Band>& bands)
 {
     PaGainCalibrationService* service = paGainCalibrationService();
     if (service == nullptr) {
-        return QStringLiteral("PA gain calibration runs only from the radio's own window.");
+        return PaGainCalibrationService::availabilityRefusal(*this);
     }
     return service->start(bands);
 }

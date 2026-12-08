@@ -435,8 +435,8 @@ void TstRemotePaPages::paKeysRefusedOnTheAirForAWindowThatDoesNotTransmit()
 
 // B5.15: PA Gain in a remote window shows the Core's bank and changes it;
 // the Core's own change shows on the page; on the air a change is refused
-// and the page goes back to the Core's value; auto-calibrate keeps the
-// remote transmit reason.
+// and the page goes back to the Core's value; the PA gain calibration
+// panel stays hidden.
 void TstRemotePaPages::remotePaGainPageShowsAndChangesTheCoresBank()
 {
     Session s(m_securityDir.path(), this, /*coreUsesProcessSettings=*/false);
@@ -463,12 +463,8 @@ void TstRemotePaPages::remotePaGainPageShowsAndChangesTheCoresBank()
     page.setTransmitPermitted(false, kTransmitReason);
     QVERIFY(gain20->isEnabled() && combo->isEnabled() && max20->isEnabled());
     QVERIFY(page.newButtonForTest()->isEnabled());
-    // The panel keys the radio: it keeps the remote transmit reason.
-    QVERIFY(!autoCal->isEnabled());
-    QCOMPARE(autoCal->toolTip(), kTransmitReason);
-    // A capability pass does not reopen it.
+    // A capability pass does not show the calibration panel.
     page.applyCapabilityVisibility(s.window.boardCapabilities());
-    QVERIFY(!autoCal->isEnabled());
     QVERIFY(!autoCal->isVisibleTo(&page));
     QVERIFY(gain20->isEnabled());
 

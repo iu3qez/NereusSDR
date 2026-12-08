@@ -194,16 +194,18 @@
 #include <QString>
 #include <QVector>
 #include <array>
+#include <functional>
 #include <limits>
+#include <optional>
 
 class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
 class QGroupBox;
+class QHideEvent;
 class QLabel;
 class QProgressBar;
 class QPushButton;
-class QHideEvent;
 class QTableWidget;
 class QTimer;
 
@@ -314,8 +316,7 @@ public:
     QTableWidget*    calResultTableForTest()          const { return m_calResultTable; }
     /// Inject the answer to the next dummy-load confirmation instead of
     /// opening the QMessageBox.
-    void setLoadConfirmedForTest(bool confirmed)
-        { m_loadConfirmForTest = confirmed; m_hasLoadConfirmForTest = true; }
+    void setLoadConfirmedForTest(bool confirmed) { m_loadConfirmForTest = confirmed; }
     QCheckBox*       bypassPaSettingsCheckForTest()   const { return m_bypassPaSettingsCheck; }
     QCheckBox*       newCalCheckForTest()             const { return m_newCalCheck; }
     QLabel*          warningIconForTest()        const { return m_warningIcon; }
@@ -330,7 +331,6 @@ public:
     bool isNoPaSupportBannerVisibleForTest()  const;
     bool isGanymedeWarningVisibleForTest()    const;
     bool isPsWarningVisibleForTest()          const;
-
 
     /// Inject a name string consumed by the next New / Copy click instead of
     /// opening QInputDialog::getText. Cleared after consumption.
@@ -399,21 +399,20 @@ private slots:
     /// Show the run's state, prompt, live reading and results.
     void refreshCalUi();
 
+protected:
+    /// Leaving the page or closing Setup stops a running calibration.
+    void hideEvent(QHideEvent* event) override;
+
 private:
-    // ── PA gain calibration panel ────────────────────────────────────────
     void buildCalibrationPanel();
     QVector<Band> tickedCalBands() const;
     /// Whether this window may run a calibration: the radio's own window,
     /// not the HL2. A page with no model leaves it to the board flag.
     bool calibrationAllowedHere();
     bool confirmCalibrationLoad();
+    /// Pass a panel button's request to the model, then refresh the panel.
+    void requestCalibration(const std::function<void(RadioModel&)>& request);
 
-protected:
-    /// Leaving the page or closing Setup stops a running calibration.
-    void hideEvent(QHideEvent* event) override;
-
-
-private:
     /// Repopulate the combo from PaProfileManager::profileNames(). Preserves
     /// the active profile selection when the manager publishes a list change.
     void rebuildProfileCombo();
@@ -502,7 +501,7 @@ private:
     // placeholder's enabled flag is the test seam's proxy for editor state.
     QLabel* m_placeholderLabel{nullptr};
 
-    // ── PA gain calibration panel (replaces chkAutoPACalibrate) ──────────
+    // ── PA gain calibration panel ────────────────────────────────────────
     QGroupBox*    m_calPanel{nullptr};
     std::array<QCheckBox*, kCalBandCount> m_calBandChecks{};
     QPushButton*  m_calStartButton{nullptr};
@@ -518,8 +517,10 @@ private:
     QString       m_calMessage;
     /// A run is active: the profile editor is locked (applyPaSettingsGate).
     bool          m_calRunActive{false};
-    bool          m_loadConfirmForTest{false};
-    bool          m_hasLoadConfirmForTest{false};
+    /// The cells the results table shows, so a refresh with the same
+    /// results leaves the table alone.
+    QList<QStringList> m_calResultCells;
+    std::optional<bool> m_loadConfirmForTest;
 
     // R-R3-46 / R-R3-49 (parity Task 6): the two gates and their controls.
     QList<QWidget*> paSettingsControls() const;

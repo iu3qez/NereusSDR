@@ -365,13 +365,22 @@ QString PaGainCalibrationService::copyName(const QString& source, const QString&
     return name;
 }
 
-QString PaGainCalibrationService::availabilityRefusal(const RadioModel& model)
+QString PaGainCalibrationService::radioRefusal(const RadioModel& model)
 {
     if (model.role() != RadioModel::Role::Local || model.receiveOnlyStationPolicy()) {
         return QStringLiteral("PA gain calibration runs only from the radio's own window.");
     }
     if (model.hardwareProfile().model == HPSDRModel::HERMESLITE) {
         return QStringLiteral("PA gain calibration is not available on the Hermes Lite 2.");
+    }
+    return {};
+}
+
+QString PaGainCalibrationService::availabilityRefusal(const RadioModel& model)
+{
+    const QString refusal = radioRefusal(model);
+    if (!refusal.isEmpty()) {
+        return refusal;
     }
     if (!model.boardCapabilities().allowsAutoPaCalibrate) {
         return QStringLiteral("PA gain calibration is not available on this radio.");

@@ -204,7 +204,7 @@ private slots:
 
     void headroomExhaustedRecordsWattsReached()
     {
-        // Covers AE1: full drive gives 88 W on 10 m.
+        // Full drive gives 88 W on 10 m.
         FakePaHost h;
         h.trueGain[bi(Band::Band10m)] = 48.0;
         h.ceiling[bi(Band::Band10m)] = 88.0;
@@ -349,7 +349,6 @@ private slots:
 
     void highSwrDuringMatrixStopsAndKeepsWrittenCells()
     {
-        // Covers AE2.
         const QVector<Band> bands{Band::Band160m, Band::Band80m, Band::Band60m,
                                   Band::Band40m, Band::Band30m, Band::Band20m};
         FakePaHost h;
@@ -459,7 +458,6 @@ private slots:
 
     void skipAtMatrixPromptKeepsBaseGain()
     {
-        // Covers AE3.
         FakePaHost h;
         h.trueGain[bi(Band::Band40m)] = 48.0;
         h.adjustCells[bi(Band::Band40m)][2] = 0.4f;
@@ -491,7 +489,6 @@ private slots:
 
     void refusedKeyReturnsToThePrompt()
     {
-        // Covers AE4.
         FakePaHost h;
         h.keyRefusal = QStringLiteral("Transmit is inhibited.");
         PaGainCalibrationRun run(&h);
