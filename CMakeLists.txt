@@ -1246,6 +1246,7 @@ set(CORE_SOURCES
     src/core/StepAttenuatorController.cpp
     src/core/StepAttenuatorFacade.cpp
     src/core/LevelCalibrationRun.cpp
+    src/core/PaGainCalibrationRun.cpp
     src/core/LevelCalibrationService.cpp
     src/core/ZeroBeat.cpp
     src/core/ZeroBeatService.cpp
