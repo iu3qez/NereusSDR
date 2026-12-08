@@ -15,6 +15,7 @@
 #include "core/PaGainCalibrationService.h"
 
 #include "core/BoardCapabilities.h"
+#include "core/LogCategories.h"
 #include "core/MoxController.h"
 #include "core/PaProfile.h"
 #include "core/PaProfileManager.h"
@@ -28,9 +29,12 @@
 
 #include <QDate>
 #include <QPointer>
+#include <QTimer>
 
+#include <algorithm>
 #include <array>
 #include <map>
+#include <memory>
 
 namespace NereusSDR {
 
@@ -38,6 +42,15 @@ namespace {
 
 constexpr int kHfBandCount = 11;  // Band160m .. Band6m
 constexpr float kMaxPowerUnset = 0.5f;
+// The tune slider's top on every radio but the HL2 (TransmitModel::
+// setTunePowerForBand clamps to 100); Thetis calibrates at most at 100 W
+// too (console.cs:10283 [v2.10.3.15] max_pwr).
+constexpr double kTuneSliderMaxWatts = 100.0;
+// After a stop while keyed, the radio state is put back once the TX to RX
+// walk and the TUNE-off settle are over: polled at this interval, for at
+// most kRestoreWaitMaxMs.
+constexpr int kRestorePollMs = 20;
+constexpr int kRestoreWaitMaxMs = 2000;
 
 } // namespace
 
@@ -50,11 +63,32 @@ public:
         : m_model(model)
     {
     }
+    ~ModelHost() override
+    {
+        if (m_restorePending) {
+            applyRestore();
+        }
+    }
+
+    // While true, restoreRadioState() puts the radio back at once, even
+    // while it still transmits: the connection or the model is going away.
+    // Setting it applies a restore that is still waiting.
+    void setRestoreAtOnce(bool atOnce)
+    {
+        m_restoreAtOnce = atOnce;
+        if (atOnce && m_restorePending) {
+            applyRestore();
+        }
+    }
 
     bool radioLive() const override { return m_model->isConnected(); }
 
     QString prepare() override
     {
+        if (m_restorePending) {
+            return QStringLiteral(
+                "The radio is still being put back after the last calibration. Try again.");
+        }
         SliceModel* slice = m_model->txBoundSlice();
         if (slice == nullptr) {
             return QStringLiteral("There is no transmit slice to calibrate on.");
@@ -75,9 +109,10 @@ public:
         for (int i = 0; i < kHfBandCount; ++i) {
             const Band b = static_cast<Band>(i);
             const float stored = source->getMaxPower(b);
-            m_maxPower[size_t(i)] = stored > kMaxPowerUnset
+            const double maxPower = stored > kMaxPowerUnset
                 ? double(stored)
                 : PaGainCalibrationService::defaultMaxPowerWatts(model, b);
+            m_maxPower[size_t(i)] = std::min(maxPower, kTuneSliderMaxWatts);
         }
 
         // The copy: as the PA page's Copy (setup.cs:23055-23070 [v2.10.3.15]),
@@ -126,9 +161,27 @@ public:
 
     void restoreRadioState() override
     {
-        if (m_model->isTune()) {
+        // The run unkeys before it restores; a TUNE it did not end is ended
+        // here, once.
+        if (m_model->isTune() && !m_unkeyRequested) {
             m_model->setTune(false);
+            m_unkeyRequested = true;
         }
+        if (m_restoreAtOnce || !stillKeyed()) {
+            applyRestore();
+            return;
+        }
+        // Moving the slice while the carrier is still on would retune the
+        // TX path under power, and RadioModel does not re-derive the TX
+        // band from a frequency change made while transmitting.
+        m_restorePending = true;
+        m_restoreWaitedMs = 0;
+        scheduleRestoreCheck();
+    }
+
+    void applyRestore()
+    {
+        m_restorePending = false;
         TransmitModel& tx = m_model->transmitModel();
         for (const auto& [index, band] : m_visited) {
             const Band b = static_cast<Band>(index);
@@ -161,17 +214,23 @@ public:
         if (bank == nullptr || outcome == CopyOutcome::Keep) {
             return;
         }
-        bank->setActiveProfile(m_sourceName);
+        if (!bank->setActiveProfile(m_sourceName)) {
+            qCWarning(lcDsp) << "PA gain calibration: could not make" << m_sourceName
+                             << "the active PA profile again";
+        }
         if (outcome == CopyOutcome::Delete) {
             bank->deleteProfile(m_copyName);
         }
     }
 
-    void selectBand(Band band) override
+    bool selectBand(Band band) override
     {
-        if (m_slice) {
-            m_slice->setFrequency(PaGainCalibrationRun::bandFrequencyHz(band));
+        if (!m_slice || m_model->txBoundSlice() != m_slice) {
+            return false;
         }
+        const double hz = PaGainCalibrationRun::bandFrequencyHz(band);
+        m_slice->setFrequency(hz);
+        return m_slice->frequency() == hz;
     }
 
     void setTunePower(Band band, int watts) override
@@ -211,6 +270,7 @@ public:
                 mox, &MoxController::moxRefused, m_model,
                 [&moxRefusal](const TxRefusal& refusal) { moxRefusal = refusal; });
         }
+        m_unkeyRequested = false;
         m_model->setTune(true, KeyerIdentity::station(PttMode::Manual));
         QObject::disconnect(tuneCapture);
         QObject::disconnect(moxCapture);
@@ -228,8 +288,9 @@ public:
 
     void unkeyTune() override
     {
-        if (m_model->isTune()) {
+        if (m_model->isTune() && !m_unkeyRequested) {
             m_model->setTune(false);
+            m_unkeyRequested = true;
         }
     }
 
@@ -276,6 +337,23 @@ public:
     }
 
 private:
+    bool stillKeyed() const { return m_model->isTransmitting() || m_model->isTune(); }
+
+    void scheduleRestoreCheck()
+    {
+        QTimer::singleShot(kRestorePollMs, m_restoreTimerContext.get(), [this]() {
+            if (!m_restorePending) {
+                return;
+            }
+            m_restoreWaitedMs += kRestorePollMs;
+            if (stillKeyed() && m_restoreWaitedMs < kRestoreWaitMaxMs) {
+                scheduleRestoreCheck();
+                return;
+            }
+            applyRestore();
+        });
+    }
+
     struct Saved {
         double frequencyHz = 0.0;
         DSPMode mode = DSPMode::USB;
@@ -298,6 +376,12 @@ private:
     std::array<double, kHfBandCount> m_maxPower{};
     Saved m_saved;
     std::map<int, Visited> m_visited;
+    bool m_unkeyRequested = false;
+    bool m_restoreAtOnce = false;
+    bool m_restorePending = false;
+    int m_restoreWaitedMs = 0;
+    // Owns the restore poll timers: they die with the host.
+    std::unique_ptr<QObject> m_restoreTimerContext = std::make_unique<QObject>();
 };
 
 PaGainCalibrationService::PaGainCalibrationService(RadioModel* model, QObject* parent)
@@ -311,7 +395,8 @@ PaGainCalibrationService::PaGainCalibrationService(RadioModel* model, QObject* p
 PaGainCalibrationService::~PaGainCalibrationService()
 {
     // The run's teardown unkeys and restores through the host, so it goes
-    // first.
+    // first, and the model is going away, so the restore cannot wait.
+    m_modelHost->setRestoreAtOnce(true);
     m_run.reset();
 }
 
@@ -427,7 +512,15 @@ void PaGainCalibrationService::answerKeep(bool keep)
 
 void PaGainCalibrationService::radioDisconnected()
 {
+    // The connection is going away: restore now, and answer Revert while
+    // the PA profile bank still has its radio (teardownConnection clears
+    // it next, and setActiveProfile then fails).
+    m_modelHost->setRestoreAtOnce(true);
     m_run->stopFor(QStringLiteral("Stopped: radio disconnected."));
+    if (m_run->state() == PaGainCalibrationRun::State::AskKeep) {
+        m_run->answerKeep(false);
+    }
+    m_modelHost->setRestoreAtOnce(false);
 }
 
 } // namespace NereusSDR

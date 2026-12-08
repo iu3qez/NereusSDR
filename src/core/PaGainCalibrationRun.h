@@ -23,8 +23,10 @@
 //                  gain and before the drive steps of every band.
 //                - After base gain the run reads each 10 W to 90 W drive
 //                  step once and corrects its adjust cell.
-//                - Base gain is not reset to 49.0 dB first; the run starts
-//                  from the profile copy's values.
+//                - Base gain is set to 49.0 dB when a band's base step
+//                  first keys, not for every ticked band before the run; a
+//                  band left before its first correction gets its source
+//                  gain back.
 //                - The 38.8 dB floor is written (Thetis writes the old
 //                  gain), and the run checks SWR, over-power, open antenna
 //                  and the protection state itself.
@@ -119,7 +121,9 @@ public:
     virtual void endCopy(CopyOutcome outcome) = 0;
 
     // Moves the TX slice to `band`'s calibration frequency while unkeyed.
-    virtual void selectBand(Band band) = 0;
+    // False when the slice is not there afterwards (gone, locked, or no
+    // longer the transmit slice).
+    virtual bool selectBand(Band band) = 0;
     // Sets the band's tune power to `watts`, raising its limit if needed.
     virtual void setTunePower(Band band, int watts) = 0;
     // Keys TUNE. Returns an empty string when keyed, or the refusal reason.
@@ -188,7 +192,7 @@ public:
 
     struct Timings {
         int pollMs = 100;      // meter poll while keyed
-        int capMs = 4000;      // longest key-down for one reading
+        int capMs = 1500;      // longest key-down for one reading
         int pauseMs = 1500;    // unkeyed pause between readings
         double agreement = 0.02;  // two distinct samples within 2 %
     };
@@ -251,6 +255,9 @@ private:
     void bandDone(BandStatus status);
     void advanceBand();
     void stopWith(const QString& reason);
+    // A band left before its first correction gets its source base gain
+    // back (R21: bands not reached keep the source values).
+    void undoStartGain();
     void finishRun();
     void endKeying();
     void scheduleAfterPause(void (PaGainCalibrationRun::*next)());
@@ -265,7 +272,8 @@ private:
 
     QVector<BandResult> m_results;
     int m_index = -1;
-    bool m_bandSelected = false;
+    bool m_startGainSet = false;  // the band's base gain is at the 49.0 dB start
+    bool m_bandWritten = false;   // a correction was written for this band
     bool m_headroom = false;
     bool m_anyWritten = false;
 

@@ -23,8 +23,10 @@
 //                  gain and before the drive steps of every band.
 //                - After base gain the run reads each 10 W to 90 W drive
 //                  step once and corrects its adjust cell.
-//                - Base gain is not reset to 49.0 dB first; the run starts
-//                  from the profile copy's values.
+//                - Base gain is set to 49.0 dB when a band's base step
+//                  first keys, not for every ticked band before the run; a
+//                  band left before its first correction gets its source
+//                  gain back.
 //                - The 38.8 dB floor is written (Thetis writes the old
 //                  gain), and the run checks SWR, over-power, open antenna
 //                  and the protection state itself.
@@ -123,6 +125,21 @@ constexpr double kToleranceFraction = 0.05;
 // Thetis computes the clamped newG and then writes g, so the gain never
 // reaches the floor. This run writes the clamped value.
 constexpr float kMinBaseGainDb = 38.8f;
+
+// From Thetis console.cs:10285-10292 [v2.10.3.15]
+//   //MW0LGE_22b
+//   for (int n = (int)Band.B160M; n <= (int)Band.B6M; n++)
+//   {
+//       Band b = (Band)n;
+//       int ndx = n - (int)Band.B160M;
+//
+//       if (run[ndx]) SetupForm.SetBypassGain(b, 49.0f);
+//   }
+constexpr float kStartBaseGainDb = 49.0f;
+
+// From Thetis console.cs:10334-10335 [v2.10.3.15]: diff_dBm is rounded to
+// 3 decimals.
+constexpr double kDiffDbmScale = 1000.0;
 
 // The run's own over-power stop: forward power above Max Power by 10 %.
 constexpr double kOverPowerFactor = 1.1;
@@ -267,7 +284,8 @@ QString PaGainCalibrationRun::start(const QVector<Band>& bands)
     }
     ++m_generation;
     m_index = 0;
-    m_bandSelected = false;
+    m_startGainSet = false;
+    m_bandWritten = false;
     m_headroom = false;
     m_anyWritten = false;
     m_keyed = false;
@@ -286,6 +304,11 @@ void PaGainCalibrationRun::go()
     if (m_state == State::AwaitBase) {
         m_corrections = 0;
         m_headroom = false;
+        if (!m_startGainSet) {
+            m_host->setBaseGain(currentBand(), kStartBaseGainDb);
+            m_host->saveCopy();
+            m_startGainSet = true;
+        }
         const int target = int(std::lround(m_host->maxPowerWatts(currentBand())));
         keyReading(Phase::Base, target);
     } else if (m_state == State::AwaitMatrix) {
@@ -296,6 +319,7 @@ void PaGainCalibrationRun::go()
 void PaGainCalibrationRun::skip()
 {
     if (m_state == State::AwaitBase) {
+        undoStartGain();
         current().status = BandStatus::Skipped;
         advanceBand();
     } else if (m_state == State::AwaitMatrix) {
@@ -346,9 +370,12 @@ void PaGainCalibrationRun::keyReading(Phase phase, int watts)
         return;
     }
     const Band band = currentBand();
-    if (!m_bandSelected) {
-        m_host->selectBand(band);
-        m_bandSelected = true;
+    // Before every key-down: the operator or a remote window may have moved
+    // the transmit slice since the last one.
+    if (!m_host->selectBand(band)) {
+        stopWith(QStringLiteral(
+            "Stopped: the transmit slice could not be moved to the calibration frequency."));
+        return;
     }
     m_phase = phase;
     m_commandedWatts = watts;
@@ -497,7 +524,8 @@ void PaGainCalibrationRun::afterBaseReading(double watts)
     // From Thetis console.cs:10334-10335 [v2.10.3.15]
     //   // convert to dBm
     //   float diff_dBm = (float)Math.Round((WattsTodBm(watts) - WattsTodBm((double)target)), 3);
-    const double diffDbm = wattsToDbm(watts) - wattsToDbm(target);
+    const double diffDbm =
+        std::round((wattsToDbm(watts) - wattsToDbm(target)) * kDiffDbmScale) / kDiffDbmScale;
     const float g = m_host->baseGain(band);
     const float newG = std::max(float(g + diffDbm), kMinBaseGainDb);
 
@@ -516,6 +544,7 @@ void PaGainCalibrationRun::afterBaseReading(double watts)
     m_host->setBaseGain(band, newG);
     m_host->saveCopy();
     m_anyWritten = true;
+    m_bandWritten = true;
     ++m_corrections;
     r.gainAfter = newG;
     emit changed();
@@ -560,7 +589,8 @@ void PaGainCalibrationRun::bandDone(BandStatus status)
 void PaGainCalibrationRun::advanceBand()
 {
     ++m_index;
-    m_bandSelected = false;
+    m_startGainSet = false;
+    m_bandWritten = false;
     m_headroom = false;
     m_corrections = 0;
     m_step = 0;
@@ -582,9 +612,19 @@ void PaGainCalibrationRun::finishRun()
     emit finished();
 }
 
+void PaGainCalibrationRun::undoStartGain()
+{
+    if (m_startGainSet && !m_bandWritten && m_index >= 0 && m_index < m_results.size()) {
+        m_host->setBaseGain(currentBand(), current().gainBefore);
+        m_host->saveCopy();
+    }
+    m_startGainSet = false;
+}
+
 void PaGainCalibrationRun::stopWith(const QString& reason)
 {
     endKeying();
+    undoStartGain();
     m_message = reason;
     if (m_index >= 0 && m_index < m_results.size()) {
         BandResult& r = current();

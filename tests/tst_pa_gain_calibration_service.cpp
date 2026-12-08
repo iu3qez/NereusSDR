@@ -384,6 +384,60 @@ private slots:
         QCOMPARE(tx.tunePowerForBand(Band::Band40m), 30);
         QCOMPARE(f.bank()->activeProfileName(), source);
     }
+
+    // A stop while keyed puts the slice back only after the TX to RX walk
+    // and the TUNE-off settle: never while the radio still transmits.
+    void stopWhileKeyedMovesTheSliceOnlyAfterUnkey()
+    {
+        Fixture f;
+        f.model.setTuneOffSettleMsForTest(50);
+        SliceModel* slice = f.slice();
+        const double freqBefore = slice->frequency();
+        PaGainCalibrationService* s = f.service();
+        QCOMPARE(s->start({Band::Band40m}), QString());
+        s->go();
+        pump();
+        QVERIFY(f.model.isTune());
+
+        bool movedWhileKeyed = false;
+        int moves = 0;
+        QObject::connect(slice, &SliceModel::frequencyChanged, &f.model, [&]() {
+            ++moves;
+            movedWhileKeyed = movedWhileKeyed || f.model.isTransmitting() || f.model.isTune();
+        });
+        s->stop();
+        QTRY_COMPARE(slice->frequency(), freqBefore);
+        QVERIFY(moves > 0);
+        QVERIFY(!movedWhileKeyed);
+    }
+
+    // A disconnect after a correction reverts while the PA profile bank
+    // still has its radio: the next connect drives with the source profile.
+    void disconnectAfterACorrectionRevertsToTheSource()
+    {
+        Fixture f;
+        const QString source = f.bank()->activeProfileName();
+        PaGainCalibrationService* s = f.service();
+        QCOMPARE(s->start({Band::Band20m}), QString());
+        s->go();
+        pump();
+        quint16 raw = 0;
+        while (raw < 4095 && scaleFwdPowerWatts(HPSDRModel::ANVELINAPRO3, raw) < 50.0) {
+            ++raw;
+        }
+        for (int i = 0; i < 6 && s->run().correctionCount() == 0; ++i) {
+            f.model.handlePaTelemetryForTest(raw, 0, 0, 0, 0, 0);
+            QTest::qWait(30);
+        }
+        QCOMPARE(s->run().correctionCount(), 1);
+
+        f.model.disconnectFromRadio();
+        QCOMPARE(s->run().state(), State::Done);
+        f.bank()->setMacAddress(QStringLiteral("AABBCCDDEEFF"));
+        f.bank()->load(HPSDRModel::ANVELINAPRO3);
+        QCOMPARE(f.bank()->activeProfileName(), source);
+        QVERIFY(f.bank()->profileNames().contains(expectedCopy(source)));
+    }
 };
 
 QTEST_MAIN(TestPaGainCalibrationService)

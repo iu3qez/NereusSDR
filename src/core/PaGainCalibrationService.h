@@ -54,8 +54,9 @@ public:
     void skip();
     void stop();
     void answerKeep(bool keep);
-    // The radio is going away: stop the run and put the radio back while
-    // the connection still exists.
+    // The radio is going away: stop the run, put the radio back and, when
+    // the run was waiting for keep or revert, revert, all while the
+    // connection still exists.
     void radioDisconnected();
 
     const PaGainCalibrationRun& run() const { return *m_run; }
@@ -63,7 +64,8 @@ public:
     // Max Power for a band when the profile holds none (0.0 is the
     // profile's default). Thetis console.cs:10283 [v2.10.3.15] uses
     // max_pwr = { 100 x 8, 75, 75, 75 }; NereusSDR keeps the PA page's
-    // values: 75 W on 6 m only, 200 W HF on the ANAN-8000D.
+    // values: 75 W on 6 m only, 200 W HF on the ANAN-8000D. The run caps
+    // every band at 100 W, the tune slider's top, as Thetis's table does.
     static double defaultMaxPowerWatts(HPSDRModel model, Band band);
     // The copy's name for `source` on `date` (yyyy-MM-dd), made unique
     // against `existing` with " (2)", " (3)", ...

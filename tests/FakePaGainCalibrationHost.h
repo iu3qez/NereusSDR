@@ -45,6 +45,7 @@ public:
     QString prepareRefusal;
     QString keyRefusal;
     bool keyed = false;
+    bool selectOk = true;  // selectBand() can move the slice
     Band selected = Band::GEN;
     int tuneWatts = 0;
     int keyCount = 0;
@@ -123,10 +124,11 @@ public:
         calls << QStringLiteral("endCopy");
         outcome = o;
     }
-    void selectBand(Band b) override
+    bool selectBand(Band b) override
     {
         calls << QStringLiteral("select %1").arg(int(b));
         selected = b;
+        return selectOk;
     }
     void setTunePower(Band b, int watts) override
     {

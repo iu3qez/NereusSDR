@@ -204,7 +204,6 @@ class QDoubleSpinBox;
 class QGroupBox;
 class QHideEvent;
 class QLabel;
-class QProgressBar;
 class QPushButton;
 class QTableWidget;
 class QTimer;

@@ -569,6 +569,152 @@ private slots:
         QVERIFY(h.restored);
         QCOMPARE(h.outcome, std::optional<Outcome>(Outcome::Revert));
     }
+
+    // R10: a key-down lasts at most about 1.5 s.
+    void defaultKeyDownCapIsOnePointFiveSeconds()
+    {
+        QCOMPARE(PaGainCalibrationRun::Timings{}.capMs, 1500);
+    }
+
+    // R14: each band's base step keys first at 49.0 dB (Thetis
+    // SetBypassGain(b, 49.0f), console.cs:10291 [v2.10.3.15]).
+    void baseStepStartsFromFortyNineDb()
+    {
+        FakePaHost h;
+        h.gain[bi(Band::Band20m)] = 45.0f;
+        h.trueGain[bi(Band::Band20m)] = 45.0;
+        h.frozenSample = true;
+        PaGainCalibrationRun::Timings t = fastTimings();
+        t.capMs = 100000;
+        PaGainCalibrationRun run(&h);
+        run.setTimings(t);
+        run.start({Band::Band20m});
+        QCOMPARE(run.results().at(0).gainBefore, 45.0f);
+        run.go();
+        QCOMPARE(run.state(), State::BaseKeying);
+        QCOMPARE(h.gain[bi(Band::Band20m)], 49.0f);
+    }
+
+    // R21: a band left before its first correction keeps its source gain,
+    // whether by Stop, a stop on a later band, or Skip after a refusal.
+    void bandLeftBeforeACorrectionGetsItsSourceGainBack()
+    {
+        {
+            FakePaHost h;
+            h.gain[bi(Band::Band20m)] = 45.0f;
+            h.frozenSample = true;
+            PaGainCalibrationRun::Timings t = fastTimings();
+            t.capMs = 100000;
+            PaGainCalibrationRun run(&h);
+            run.setTimings(t);
+            run.start({Band::Band20m});
+            run.go();
+            run.stop();
+            QCOMPARE(h.gain[bi(Band::Band20m)], 45.0f);
+        }
+        {
+            FakePaHost h;
+            h.gain[bi(Band::Band20m)] = 45.0f;
+            h.keyRefusal = QStringLiteral("Out of band.");
+            PaGainCalibrationRun run(&h);
+            run.setTimings(fastTimings());
+            run.start({Band::Band20m, Band::Band17m});
+            run.go();
+            QCOMPARE(run.state(), State::AwaitBase);
+            run.skip();
+            QCOMPARE(h.gain[bi(Band::Band20m)], 45.0f);
+        }
+    }
+
+    // A band with a written correction keeps it when the run stops later.
+    void correctedBandKeepsItsGainOnStop()
+    {
+        FakePaHost h;
+        h.trueGain[bi(Band::Band20m)] = 48.0;
+        PaGainCalibrationRun run(&h);
+        run.setTimings(fastTimings());
+        run.start({Band::Band20m});
+        run.go();
+        QVERIFY(waitState(run, State::AwaitMatrix));
+        const float corrected = h.gain[bi(Band::Band20m)];
+        QVERIFY(corrected != 49.0f);
+        run.stop();
+        QCOMPARE(run.state(), State::AskKeep);
+        QCOMPARE(h.gain[bi(Band::Band20m)], corrected);
+    }
+
+    void destroyingAKeyedRunUnkeysRestoresAndDeletes()
+    {
+        FakePaHost h;
+        h.frozenSample = true;
+        {
+            PaGainCalibrationRun::Timings t = fastTimings();
+            t.capMs = 100000;
+            PaGainCalibrationRun run(&h);
+            run.setTimings(t);
+            run.start({Band::Band20m});
+            run.go();
+            QVERIFY(h.keyed);
+        }
+        QVERIFY(!h.keyed);
+        QVERIFY(h.restored);
+        QCOMPARE(h.outcome, std::optional<Outcome>(Outcome::Delete));
+    }
+
+    void radioLostWhileKeyedStops()
+    {
+        FakePaHost h;
+        h.frozenSample = true;
+        PaGainCalibrationRun::Timings t = fastTimings();
+        t.capMs = 100000;
+        PaGainCalibrationRun run(&h);
+        run.setTimings(t);
+        run.start({Band::Band20m});
+        run.go();
+        QVERIFY(h.keyed);
+        h.live = false;
+        QVERIFY(waitState(run, State::Done));
+        QVERIFY(!h.keyed);
+        QVERIFY(h.restored);
+        QVERIFY(run.message().contains(QStringLiteral("disconnected")));
+    }
+
+    void stopDuringThePauseKeysNothingMore()
+    {
+        FakePaHost h;
+        h.trueGain[bi(Band::Band20m)] = 48.0;
+        PaGainCalibrationRun::Timings t = fastTimings();
+        t.pauseMs = 200;
+        PaGainCalibrationRun run(&h);
+        run.setTimings(t);
+        run.start({Band::Band20m});
+        run.go();
+        QElapsedTimer timer;
+        timer.start();
+        while (run.correctionCount() == 0 && timer.elapsed() < kWait) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+        }
+        QCOMPARE(run.correctionCount(), 1);
+        QVERIFY(!h.keyed);
+        const int keys = h.keyCount;
+        run.stop();
+        QTest::qWait(400);
+        QCOMPARE(h.keyCount, keys);
+        QCOMPARE(run.state(), State::AskKeep);
+    }
+
+    void sliceThatCannotMoveStopsBeforeKeying()
+    {
+        FakePaHost h;
+        h.selectOk = false;
+        PaGainCalibrationRun run(&h);
+        run.setTimings(fastTimings());
+        run.start({Band::Band20m});
+        run.go();
+        QCOMPARE(h.keyCount, 0);
+        QCOMPARE(run.state(), State::Done);
+        QVERIFY(run.message().contains(QStringLiteral("calibration frequency")));
+    }
 };
 
 QTEST_MAIN(TestPaGainCalibrationRun)
