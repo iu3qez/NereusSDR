@@ -4179,6 +4179,10 @@ nereus_add_test(tst_level_calibration_run)
 # safety stops (Thetis CalibratePAGain) against a fake PA.
 nereus_add_test(tst_pa_gain_calibration_run)
 
+# PaGainCalibrationService on a RadioModel with a mock connection: start
+# refusals, the profile copy, TUNE keying and the radio state put back.
+nereus_add_test(tst_pa_gain_calibration_service)
+
 # Zero beat: the filter-origin bin, the peak search and the per-mode target
 # (Thetis btnZeroBeat_Click / FindPeakFreqInPassband) on synthetic frames.
 nereus_add_test(tst_zero_beat)
