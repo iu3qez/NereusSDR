@@ -229,6 +229,33 @@ private slots:
         QCOMPARE(dst.getMaxPowerUse(Band::Band80m), true);
     }
 
+    // ── 6b. copyBandFrom copies one band's row (NereusSDR-original) ─────
+    void copy_band_from_copies_one_row() {
+        PaProfile src(QStringLiteral("src"), HPSDRModel::ANVELINAPRO3, false);
+        PaProfile dst(QStringLiteral("dst"), HPSDRModel::ANVELINAPRO3, false);
+        src.setGainForBand(Band::Band17m, 47.1f);
+        src.setAdjust(Band::Band17m, 0, -0.4f);
+        src.setAdjust(Band::Band17m, 8, 0.3f);
+        src.setMaxPower(Band::Band17m, 90.0f);
+        src.setMaxPowerUse(Band::Band17m, true);
+        src.setGainForBand(Band::Band40m, 45.0f);  // not copied
+        QVERIFY(!dst.bandRowEquals(src, Band::Band17m));
+        QVERIFY(!dst.bandRowEquals(src, Band::Band40m));
+        const float dst40Gain = dst.getGainForBand(Band::Band40m);
+
+        dst.copyBandFrom(src, Band::Band17m);
+
+        QVERIFY(dst.bandRowEquals(src, Band::Band17m));
+        QCOMPARE(dst.getGainForBand(Band::Band17m), 47.1f);
+        QCOMPARE(dst.getAdjust(Band::Band17m, 0), -0.4f);
+        QCOMPARE(dst.getAdjust(Band::Band17m, 8), 0.3f);
+        QCOMPARE(dst.getMaxPower(Band::Band17m), 90.0f);
+        QCOMPARE(dst.getMaxPowerUse(Band::Band17m), true);
+        QCOMPARE(dst.getGainForBand(Band::Band40m), dst40Gain);
+        QVERIFY(!dst.bandRowEquals(src, Band::Band40m));
+        QCOMPARE(dst.name(), QStringLiteral("dst"));
+    }
+
     // ── 7. Round-trip serialization ──────────────────────────────────────
     // NereusSDR-canonical 14-band layout: 1 (base64 name) + 1 (model int) +
     // 1 (default bool) + 14 (gains) + 14*9 (adjusts) + 14*2 (max-power

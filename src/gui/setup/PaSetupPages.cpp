@@ -184,6 +184,10 @@
 //                 through RadioModel; a running calibration locks the
 //                 profile editor, and hiding the page stops it. Simo
 //                 (IU3QEZ), AI-assisted via Anthropic Claude Code.
+//   2026-12-09 - Copy Bands (NereusSDR-original): onCopyBands copies the
+//                 ticked bands' rows from another profile into the active
+//                 one, to merge calibration profiles. Simo (IU3QEZ),
+//                 AI-assisted via Anthropic Claude Code.
 // =================================================================
 
 //=================================================================
@@ -263,6 +267,8 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QFormLayout>
 #include <QGridLayout>
@@ -531,6 +537,14 @@ PaGainByBandPage::PaGainByBandPage(RadioModel* model, QWidget* parent)
         "Duplicate the active profile under a new name."));
     lifecycleButtons->addWidget(m_btnCopy);
 
+    m_btnCopyBands = new QPushButton(tr("Copy Bands…"), this);
+    m_btnCopyBands->setMinimumWidth(kLifecycleButtonWidth);
+    m_btnCopyBands->setToolTip(tr(
+        "Copy chosen bands' rows (gain, drive-step adjusts, max power) from "
+        "another profile into the active profile, for example to merge "
+        "calibration profiles."));
+    lifecycleButtons->addWidget(m_btnCopyBands);
+
     m_btnDelete = new QPushButton(QStringLiteral("Delete"), this);
     m_btnDelete->setMinimumWidth(kLifecycleButtonWidth);
     m_btnDelete->setProperty("nereusSetupId", "pa.gain.delete");
@@ -751,6 +765,7 @@ PaGainByBandPage::PaGainByBandPage(RadioModel* model, QWidget* parent)
     connect(m_btnCopy,   &QPushButton::clicked, this, &PaGainByBandPage::onCopyProfile);
     connect(m_btnDelete, &QPushButton::clicked, this, &PaGainByBandPage::onDeleteProfile);
     connect(m_btnReset,  &QPushButton::clicked, this, &PaGainByBandPage::onResetDefaults);
+    connect(m_btnCopyBands, &QPushButton::clicked, this, &PaGainByBandPage::onCopyBands);
 
     // Subscribe to PaProfileManager publishes so external mutations (e.g.
     // future auto-cal sweep) refresh the combo.
@@ -903,7 +918,7 @@ PaGainByBandPage::PaGainByBandPage(RadioModel* model, QWidget* parent)
 QList<QWidget*> PaGainByBandPage::paSettingsControls() const
 {
     QList<QWidget*> controls{m_profileCombo, m_btnNew, m_btnCopy, m_btnDelete, m_btnReset,
-                             m_newCalCheck, m_bypassPaSettingsCheck};
+                             m_btnCopyBands, m_newCalCheck, m_bypassPaSettingsCheck};
     for (int n = 0; n < kPaBandCount; ++n) {
         controls << m_gainSpins[n] << m_maxPowerSpins[n] << m_useMaxPowerChecks[n];
         for (int step = 0; step < kDriveSteps; ++step) {
@@ -947,7 +962,9 @@ QList<QWidget*> PaGainByBandPage::onAirLockedControls() const
     if (!m_onAir) {
         return {};
     }
-    QList<QWidget*> controls{m_profileCombo, m_btnNew, m_btnCopy, m_btnDelete, m_btnReset};
+    // Copy Bands writes rows of other bands, as Reset does.
+    QList<QWidget*> controls{m_profileCombo, m_btnNew, m_btnCopy, m_btnDelete, m_btnReset,
+                             m_btnCopyBands};
     for (int n = 0; n < kPaBandCount; ++n) {
         if (n != m_onAirBandIndex) {
             controls << paBandControls(n);
@@ -1105,6 +1122,7 @@ void PaGainByBandPage::applyCapabilityVisibility(const BoardCapabilities& caps)
     if (m_btnCopy)             { m_btnCopy->setEnabled(editorEnabled); }
     if (m_btnDelete)           { m_btnDelete->setEnabled(editorEnabled); }
     if (m_btnReset)            { m_btnReset->setEnabled(editorEnabled); }
+    if (m_btnCopyBands)        { m_btnCopyBands->setEnabled(editorEnabled); }
     if (m_newCalCheck)         { m_newCalCheck->setEnabled(editorEnabled); }
     if (m_calPanel)            { m_calPanel->setEnabled(editorEnabled); }
     // Model-less proxy: placeholder rides the same gate as the live editor.
@@ -1515,6 +1533,137 @@ void PaGainByBandPage::onResetDefaults()
     reset.resetGainDefaultsForModel(active->model());
     m_paProfileManager->saveProfile(active->name(), reset);
     loadProfileIntoUi(reset);
+}
+
+QList<Band> PaGainByBandPage::differingBands(const PaProfile& source, const PaProfile& target)
+{
+    QList<Band> bands;
+    for (int n = 0; n < kPaBandCount; ++n) {
+        const Band b = static_cast<Band>(n);
+        if (!source.bandRowEquals(target, b)) {
+            bands.append(b);
+        }
+    }
+    return bands;
+}
+
+void PaGainByBandPage::onCopyBands()
+{
+    if (!m_paProfileManager || !m_profileCombo) { return; }
+    const PaProfile* active = m_paProfileManager->activeProfile();
+    if (!active) { return; }
+    const QString activeName = m_paProfileManager->activeProfileName();
+
+    // The sources are the profiles the list shows, less the active one.
+    QStringList sources;
+    for (int i = 0; i < m_profileCombo->count(); ++i) {
+        const QString name = m_profileCombo->itemText(i);
+        if (name != activeName && m_paProfileManager->profileByName(name)) {
+            sources << name;
+        }
+    }
+
+    QString sourceName;
+    QList<Band> bands;
+#ifdef NEREUS_BUILD_TESTS
+    if (m_hasCopyBandsAnswerForTest) {
+        m_hasCopyBandsAnswerForTest = false;
+        sourceName = m_copyBandsSourceForTest;
+        bands = m_copyBandsForTest;
+    } else
+#endif
+    {
+        if (sources.isEmpty()) {
+            QMessageBox::information(this, tr("Copy Bands"),
+                                     tr("There is no other profile to copy from."));
+            return;
+        }
+
+        QDialog dialog(this);
+        dialog.setWindowTitle(tr("Copy Bands"));
+        auto* layout = new QVBoxLayout(&dialog);
+        auto* intro = new QLabel(
+            tr("Copy each ticked band's row (gain, drive-step adjusts, max power) "
+               "from the chosen profile into %1. Bands whose row differs start "
+               "ticked.").arg(activeName),
+            &dialog);
+        intro->setWordWrap(true);
+        layout->addWidget(intro);
+
+        auto* form = new QFormLayout;
+        auto* sourceCombo = new QComboBox(&dialog);
+        sourceCombo->addItems(sources);
+        form->addRow(tr("From profile:"), sourceCombo);
+        layout->addLayout(form);
+
+        constexpr int kColumns = 7;
+        auto* grid = new QGridLayout;
+        std::array<QCheckBox*, kPaBandCount> checks{};
+        for (int n = 0; n < kPaBandCount; ++n) {
+            checks[n] = new QCheckBox(bandLabel(static_cast<Band>(n)), &dialog);
+            grid->addWidget(checks[n], n / kColumns, n % kColumns);
+        }
+        layout->addLayout(grid);
+
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
+                                             &dialog);
+        QPushButton* okButton = buttons->button(QDialogButtonBox::Ok);
+        okButton->setText(tr("Copy"));
+        layout->addWidget(buttons);
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+
+        auto updateOk = [&checks, okButton]() {
+            bool any = false;
+            for (QCheckBox* check : checks) {
+                any = any || check->isChecked();
+            }
+            okButton->setEnabled(any);
+        };
+        auto tickDiffering = [this, &checks, sourceCombo, active, updateOk]() {
+            const PaProfile* source =
+                m_paProfileManager->profileByName(sourceCombo->currentText());
+            const QList<Band> differing =
+                source ? differingBands(*source, *active) : QList<Band>{};
+            for (int n = 0; n < kPaBandCount; ++n) {
+                checks[n]->setChecked(differing.contains(static_cast<Band>(n)));
+            }
+            updateOk();
+        };
+        for (QCheckBox* check : checks) {
+            connect(check, &QCheckBox::toggled, &dialog, updateOk);
+        }
+        connect(sourceCombo, &QComboBox::currentTextChanged, &dialog, tickDiffering);
+        tickDiffering();
+
+        if (dialog.exec() != QDialog::Accepted) {
+            return;
+        }
+        sourceName = sourceCombo->currentText();
+        for (int n = 0; n < kPaBandCount; ++n) {
+            if (checks[n]->isChecked()) {
+                bands.append(static_cast<Band>(n));
+            }
+        }
+    }
+
+    // The dialog was modal: the radio may have gone on the air, or the
+    // active profile changed, meanwhile.
+    if (m_onAir) { return; }
+    active = m_paProfileManager->activeProfile();
+    const PaProfile* source = m_paProfileManager->profileByName(sourceName);
+    if (!active || !source || sourceName == activeName || bands.isEmpty()) {
+        return;
+    }
+    PaProfile merged = *active;
+    for (Band b : bands) {
+        if (isPaEditableBand(b)) {
+            merged.copyBandFrom(*source, b);
+        }
+    }
+    m_paProfileManager->saveProfile(activeName, merged);
+    loadProfileIntoUi(merged);
+    warnIfProfileDiverged();
 }
 
 void PaGainByBandPage::onGainChanged(Band band, double value)

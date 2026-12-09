@@ -137,6 +137,9 @@
 //                 panel is hidden in a remote window and on the HL2; the
 //                 drive-step count is kDriveSteps. Simo (IU3QEZ), AI-assisted
 //                 via Anthropic Claude Code.
+//   2026-12-09 - Copy Bands (NereusSDR-original): onCopyBands,
+//                 differingBands, m_btnCopyBands and its test seams. Simo
+//                 (IU3QEZ), AI-assisted via Anthropic Claude Code.
 // =================================================================
 
 //=================================================================
@@ -262,6 +265,11 @@ public:
     /// their loop bounds without coupling to a fixed integer literal.
     static constexpr int kPaBandCount = 14;
 
+    /// The PA-editable bands whose row in `source` differs from `target`
+    /// (PaProfile::bandRowEquals), in band order. Copy Bands ticks these.
+    static QList<Band> differingBands(const PaProfile& source,
+                                      const PaProfile& target);
+
     /// Drive-step bin count (10/20/.../90 W adjust cells).
     /// Matches PaProfile::kDriveSteps (Thetis _gainAdjust dimension).
     static constexpr int kDriveSteps = 9;
@@ -324,6 +332,7 @@ public:
     QPushButton*     copyButtonForTest()         const { return m_btnCopy; }
     QPushButton*     deleteButtonForTest()       const { return m_btnDelete; }
     QPushButton*     resetButtonForTest()        const { return m_btnReset; }
+    QPushButton*     copyBandsButtonForTest()    const { return m_btnCopyBands; }
 
     // Phase 8 (#167) per-SKU visibility test seams.
     bool isPaEditorEnabledForTest()           const;
@@ -344,6 +353,15 @@ public:
     /// Inject a confirm answer consumed by the next Reset Defaults click.
     void setResetConfirmedForTest(bool confirmed)
         { m_resetConfirmForTest = confirmed; m_hasResetConfirmForTest = true; }
+
+    /// Inject the answer to the next Copy Bands dialog: the source profile
+    /// and the ticked bands. An empty source is Cancel.
+    void setCopyBandsAnswerForTest(const QString& source, const QList<Band>& bands)
+    {
+        m_copyBandsSourceForTest = source;
+        m_copyBandsForTest = bands;
+        m_hasCopyBandsAnswerForTest = true;
+    }
 
     /// Suppress the "Cannot delete the last remaining PA profile"
     /// QMessageBox::information modal so headless test runs do not
@@ -378,6 +396,13 @@ private slots:
     /// from defaultPaGainsForBand for its model.
     /// Mirrors Thetis btnResetPAProfile_Click (setup.cs:23161+ [v2.10.3.13]).
     void onResetDefaults();
+
+    /// "Copy Bands" button (NereusSDR-original; Thetis has only the
+    /// whole-profile CopySettings, setup.cs:24110 [v2.10.3.15]): choose
+    /// another profile and bands, and each ticked band's row is copied into
+    /// the active profile (PaProfile::copyBandFrom). Bands whose row
+    /// differs start ticked, so calibration profiles merge in one step.
+    void onCopyBands();
 
     /// Per-band gain spinbox edited → mutate active profile + persist.
     void onGainChanged(Band band, double value);
@@ -452,6 +477,7 @@ private:
     QPushButton*  m_btnCopy{nullptr};
     QPushButton*  m_btnDelete{nullptr};
     QPushButton*  m_btnReset{nullptr};
+    QPushButton*  m_btnCopyBands{nullptr};
     QLabel*       m_warningIcon{nullptr};        // pbPAProfileWarning
     QLabel*       m_warningLabel{nullptr};       // lblPAProfileWarning
     QCheckBox*    m_newCalCheck{nullptr};             // chkPANewCal
@@ -563,6 +589,9 @@ private:
     bool    m_deleteConfirmForTest{false};
     bool    m_hasResetConfirmForTest{false};
     bool    m_resetConfirmForTest{false};
+    bool        m_hasCopyBandsAnswerForTest{false};
+    QString     m_copyBandsSourceForTest;
+    QList<Band> m_copyBandsForTest;
     bool    m_suppressLastProfileWarningForTest{false};
 #endif
 };
