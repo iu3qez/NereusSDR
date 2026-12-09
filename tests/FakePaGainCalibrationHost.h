@@ -37,6 +37,7 @@ public:
             ceiling[b] = 1000.0;
             adjustCells[b].fill(0.0f);
             stepError[b].fill(0.0);
+            slope[b] = 1.0;
         }
     }
 
@@ -74,6 +75,9 @@ public:
     std::array<double, 11> ceiling{};
     std::array<std::array<float, 9>, 11> adjustCells{};
     std::array<std::array<double, 9>, 11> stepError{};  // dB, true gain offset per step
+    // dB of output per dB of drive (1.0 is a linear PA).
+    std::array<double, 11> slope{};
+    mutable double maxForward = 0.0;  // highest forward reading taken
     int saves = 0;
 
     static int idx(Band b) { return int(b); }
@@ -96,7 +100,8 @@ public:
     }
     double uncapped(Band b, int watts) const
     {
-        return watts * std::pow(10.0, (trueGainAt(b, watts) - effectiveGain(b, watts)) / 10.0);
+        return watts
+            * std::pow(10.0, slope[idx(b)] * (trueGainAt(b, watts) - effectiveGain(b, watts)) / 10.0);
     }
     double output() const
     {
@@ -161,6 +166,7 @@ public:
             } else {
                 lastForward = output();
             }
+            maxForward = std::max(maxForward, lastForward);
         }
         return sample;
     }

@@ -118,7 +118,9 @@ private slots:
     void baseGainCorrectsTowardTarget()
     {
         // 49.0 dB in the copy where the PA needs 48.0 dB: 79.4 W for a
-        // 100 W target, D = -1.0 dB, gain down to 48.0, then 100 W.
+        // 100 W target, D = -1.0 dB. The first upward step is D / 1.5, to
+        // 48.33 dB (92.6 W); the measured slope is then 1.0, so the second
+        // step reaches 48.0 dB and 100 W.
         FakePaHost h;
         h.trueGain[bi(Band::Band20m)] = 48.0;
         PaGainCalibrationRun run(&h);
@@ -126,9 +128,9 @@ private slots:
         QCOMPARE(run.start({Band::Band20m}), QString());
         run.go();
         QVERIFY(waitState(run, State::AwaitMatrix));
-        QCOMPARE(h.keyCount, 2);
+        QCOMPARE(h.keyCount, 3);
         QVERIFY(std::abs(h.gain[bi(Band::Band20m)] - 48.0f) < 0.01f);
-        QCOMPARE(run.correctionCount(), 1);
+        QCOMPARE(run.correctionCount(), 2);
         const auto& r = run.results().at(0);
         QVERIFY(r.baseWithinTolerance);
         QVERIFY(std::abs(r.fullDriveWatts - 100.0) <= 2.0);
@@ -183,7 +185,7 @@ private slots:
         QCOMPARE(run.results().at(0).status, Status::HeadroomReached);
     }
 
-    void threeCorrectionsEndTheBaseStep()
+    void correctionLimitEndsTheBaseStep()
     {
         // The PA keeps reading 80 W whatever the gain.
         FakePaHost h;
@@ -202,6 +204,28 @@ private slots:
         QCOMPARE(r.fullDriveWatts, 80.0);
     }
 
+    void steepPaIsNotOvershot()
+    {
+        // Bench case, Anvelina on 10 m: 20 W at 49.0 dB and 1.33 dB of
+        // output per dB of drive. Thetis's full -6.99 dB step reads 170 W,
+        // over 1.1 x Max Power. The damped step reads about 83 W, and the
+        // measured slope then reaches 100 W.
+        FakePaHost h;
+        h.trueGain[bi(Band::Band10m)] = 43.74;
+        h.slope[bi(Band::Band10m)] = 1.33;
+        PaGainCalibrationRun run(&h);
+        run.setTimings(fastTimings());
+        run.start({Band::Band10m});
+        run.go();
+        QVERIFY(waitPrompt(run, State::AwaitMatrix, Band::Band10m));
+        QVERIFY(run.message().isEmpty());
+        QVERIFY2(h.maxForward <= 101.0, qPrintable(QString::number(h.maxForward)));
+        const auto& r = run.results().at(0);
+        QVERIFY(r.baseWithinTolerance);
+        QVERIFY(std::abs(r.fullDriveWatts - 100.0) <= 2.0);
+        QCOMPARE(h.keyCount, 3);
+    }
+
     void headroomExhaustedRecordsWattsReached()
     {
         // Full drive gives 88 W on 10 m.
@@ -216,8 +240,9 @@ private slots:
         const auto& r = run.results().at(0);
         QVERIFY(std::abs(r.fullDriveWatts - 88.0) < 0.01);
         QVERIFY(!r.baseWithinTolerance);
-        // The gain that gave 88 W stays.
-        QVERIFY(std::abs(h.gain[bi(Band::Band10m)] - 48.0f) < 0.01f);
+        // The gain that gave 88 W stays: 49.0 dB less the damped first
+        // step, D / 1.5 = -0.667 dB.
+        QVERIFY(std::abs(h.gain[bi(Band::Band10m)] - 48.333f) < 0.01f);
         run.skip();
         QVERIFY(waitState(run, State::Done));
         QCOMPARE(run.results().at(0).status, Status::HeadroomReached);

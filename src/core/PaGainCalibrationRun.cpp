@@ -31,6 +31,14 @@
 //                  gain), and the run checks SWR, over-power, open antenna
 //                  and the protection state itself.
 //                - Results go into a profile copy, never the source.
+//   2026-12-09 - Each drive step's adjust cell is zeroed before its
+//                key-down. Each base-gain step is divided by the PA's
+//                slope (dB out per dB of drive): a damped first upward
+//                step, then the slope measured between the last two
+//                readings; Thetis applies the full difference, which
+//                overshot an Anvelina on 12 m and 10 m. At most 6
+//                corrections per band. Simo (IU3QEZ), AI-assisted via
+//                Anthropic Claude Code.
 // =================================================================
 
 // --- From console.cs ---
@@ -143,6 +151,20 @@ constexpr double kDiffDbmScale = 1000.0;
 
 // The run's own over-power stop: forward power above Max Power by 10 %.
 constexpr double kOverPowerFactor = 1.1;
+
+// Thetis writes g + diff_dBm (console.cs:10348 [v2.10.3.15]): the full
+// difference, as if the output moved 1 dB per dB of drive. A PA that moves
+// more overshoots: an Anvelina on 10 m read 20 W at 49.0 dB, then 170 W
+// after the full -6.99 dB step (1.33 dB per dB). This run divides each
+// step by the output's slope in dB per dB of drive: before two readings
+// exist an upward step assumes kFirstUpSlope and a downward step 1.0 (as
+// Thetis; less drive cannot over-power); after that the slope measured
+// between the last two readings, held to kMinSlope .. kMaxSlope.
+constexpr double kFirstUpSlope = 1.5;
+constexpr double kMinSlope = 0.5;
+constexpr double kMaxSlope = 3.0;
+// A gain change below this is too small to measure a slope across.
+constexpr double kMinSlopeSpanDb = 0.05;
 
 // The open-antenna and low-power values of SwrProtectionController's
 // PollPAPWR port: forward above 10 W with forward minus reflected below
@@ -290,6 +312,7 @@ QString PaGainCalibrationRun::start(const QVector<Band>& bands)
     m_anyWritten = false;
     m_keyed = false;
     m_corrections = 0;
+    m_prevBaseWatts = 0.0;
     m_step = 0;
     m_commandedWatts = 0;
     m_liveForward = 0.0;
@@ -303,6 +326,7 @@ void PaGainCalibrationRun::go()
 {
     if (m_state == State::AwaitBase) {
         m_corrections = 0;
+        m_prevBaseWatts = 0.0;
         m_headroom = false;
         if (!m_startGainSet) {
             m_host->setBaseGain(currentBand(), kStartBaseGainDb);
@@ -527,7 +551,15 @@ void PaGainCalibrationRun::afterBaseReading(double watts)
     const double diffDbm =
         std::round((wattsToDbm(watts) - wattsToDbm(target)) * kDiffDbmScale) / kDiffDbmScale;
     const float g = m_host->baseGain(band);
-    const float newG = std::max(float(g + diffDbm), kMinBaseGainDb);
+    double slope = watts < target ? kFirstUpSlope : 1.0;
+    const double spanDb = double(m_prevBaseGain) - double(g);  // drive added
+    if (m_prevBaseWatts > 0.0 && std::abs(spanDb) >= kMinSlopeSpanDb) {
+        const double measured = (wattsToDbm(watts) - wattsToDbm(m_prevBaseWatts)) / spanDb;
+        slope = std::clamp(measured, kMinSlope, kMaxSlope);
+    }
+    m_prevBaseWatts = watts;
+    m_prevBaseGain = g;
+    const float newG = std::max(float(g + diffDbm / slope), kMinBaseGainDb);
 
     // Output below target with the drive already at full scale, or the gain
     // already at its floor: a lower gain cannot raise the output.
@@ -602,6 +634,7 @@ void PaGainCalibrationRun::advanceBand()
     m_bandWritten = false;
     m_headroom = false;
     m_corrections = 0;
+    m_prevBaseWatts = 0.0;
     m_step = 0;
     if (m_index >= m_results.size()) {
         finishRun();

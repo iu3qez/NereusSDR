@@ -197,8 +197,11 @@ public:
         double agreement = 0.02;  // two distinct samples within 2 %
     };
 
-    // At most this many base-gain corrections per band.
-    static constexpr int kMaxBaseCorrections = 3;
+    // At most this many base-gain corrections per band. The first upward
+    // step is damped (kFirstUpSlope in the .cpp), so a band can take one
+    // more than an undamped step would. Thetis has no limit (it stops only
+    // after 6 tries at the gain floor, console.cs:10341 [v2.10.3.15]).
+    static constexpr int kMaxBaseCorrections = 6;
     // Drive-step watts, one per adjust cell.
     static constexpr int kDriveSteps = PaProfile::kDriveSteps;
 
@@ -281,6 +284,10 @@ private:
     bool m_keyed = false;
     int m_commandedWatts = 0;
     int m_corrections = 0;
+    // The band's previous base reading and the gain it was taken at, for
+    // the measured slope; 0 W when there is none yet.
+    double m_prevBaseWatts = 0.0;
+    float m_prevBaseGain = 0.0f;
     int m_step = 0;
     int m_polls = 0;
     bool m_sawSample = false;
