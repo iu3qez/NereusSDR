@@ -620,6 +620,64 @@ private slots:
     // still holds the seed with no adjusts moves, and every edited band is
     // kept.
 
+    // NereusSDR-original (2026-12-09): ANVELINAPRO3 has its own bench row
+    // and a default drive-step table. A first launch seeds them.
+    void firstLaunch_seedsAnvelinaBenchRowAndAdjusts()
+    {
+        PaProfileManager mgr;
+        mgr.setMacAddress(kMacA);
+        mgr.load(HPSDRModel::ANVELINAPRO3);
+        const PaProfile* p =
+            mgr.profileByName(QStringLiteral("Default - ANVELINAPRO3"));
+        QVERIFY(p != nullptr);
+        QCOMPARE(p->getGainForBand(Band::Band20m), 47.6f);
+        QCOMPARE(p->getAdjust(Band::Band20m, 0), 13.0f);
+        QCOMPARE(p->getGainForBand(Band::Band6m), 44.6f);
+        QCOMPARE(p->getAdjust(Band::Band6m, 0), 0.0f);
+    }
+
+    // A stored "Default - ANVELINAPRO3" from before still holds the shared
+    // ANAN7000D seed with no adjusts: untouched bands move to the bench
+    // row and its adjusts, an edited band is kept.
+    void reconnect_movesUntouchedOldAnvelinaSeed()
+    {
+        PaProfile stored(QStringLiteral("Default - ANVELINAPRO3"),
+                         HPSDRModel::ANVELINAPRO3, /*isFactoryDefault=*/true);
+        const float oldRow[] = { 47.9f, 50.5f, 50.8f, 50.8f, 50.9f, 50.9f,
+                                 50.5f, 47.0f, 47.9f, 46.5f, 44.6f };
+        for (int n = 0; n < 11; ++n) {
+            const Band band = static_cast<Band>(n);
+            stored.setGainForBand(band, oldRow[n]);
+            for (int step = 0; step < PaProfile::kDriveSteps; ++step) {
+                stored.setAdjust(band, step, 0.0f);
+            }
+        }
+        stored.setGainForBand(Band::Band20m, 50.0f);  // edited by the user
+        {
+            PaProfileManager seed;
+            seed.setMacAddress(kMacA);
+            seed.load(HPSDRModel::ANVELINAPRO3);
+            QVERIFY(seed.saveProfile(QStringLiteral("Default - ANVELINAPRO3"), stored));
+        }
+
+        PaProfileManager mgr;
+        mgr.setMacAddress(kMacA);
+        mgr.load(HPSDRModel::ANVELINAPRO3);
+        const PaProfile* p =
+            mgr.profileByName(QStringLiteral("Default - ANVELINAPRO3"));
+        QVERIFY(p != nullptr);
+        QCOMPARE(p->getGainForBand(Band::Band40m), 49.0f);
+        QCOMPARE(p->getAdjust(Band::Band40m, 0), 10.1f);
+        QCOMPARE(p->getGainForBand(Band::Band6m), 44.6f);
+        QCOMPARE(p->getGainForBand(Band::Band20m), 50.0f);
+        QCOMPARE(p->getAdjust(Band::Band20m, 0), 0.0f);
+
+        PaProfile reread;
+        QVERIFY(reread.dataFromString(AppSettings::instance().value(
+            profileBlobKey(kMacA, QStringLiteral("Default - ANVELINAPRO3"))).toString()));
+        QCOMPARE(reread.getAdjust(Band::Band40m, 0), 10.1f);
+    }
+
     void reconnect_movesUntouchedOldG2eSeed()
     {
         PaProfile stored = oldG2eSeed();

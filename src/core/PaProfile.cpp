@@ -22,6 +22,10 @@
 //   2026-12-09 — copyBandFrom() and bandRowEquals() (NereusSDR-original)
 //                 for the PA Gain page's Copy Bands. Simo (IU3QEZ),
 //                 AI-assisted via Anthropic Claude Code.
+//   2026-12-09 — resetGainDefaultsForModel() loads the model's default
+//                 drive-step adjusts (defaultPaAdjustForBand, 0 except
+//                 ANVELINAPRO3) where Thetis zeroes them. Simo (IU3QEZ),
+//                 AI-assisted via Anthropic Claude Code.
 // =================================================================
 
 // --- From setup.cs ---
@@ -309,8 +313,11 @@ bool PaProfile::bandRowEquals(const PaProfile& other, Band b) const noexcept {
 void PaProfile::resetGainDefaultsForModel(HPSDRModel m) {
     m_model = m;
     for (int n = 0; n < kBandCount; ++n) {
+        // Thetis zeroes the adjusts; NereusSDR loads the model's default
+        // table, which is 0 for every model but ANVELINAPRO3
+        // (defaultPaAdjustForBand, PaGainProfile.h).
         for (int i = 0; i < kDriveSteps; ++i) {
-            m_gainAdjust[n][i] = 0.0f;
+            m_gainAdjust[n][i] = defaultPaAdjustForBand(m, static_cast<Band>(n), i);
         }
         m_maxPower[n] = 0.0f;
         m_useMaxPower[n] = false;

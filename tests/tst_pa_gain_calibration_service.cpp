@@ -335,7 +335,6 @@ private slots:
         Fixture f;
         const QString source = f.bank()->activeProfileName();
         const QString sourceData = f.bank()->activeProfile()->dataToString();
-        const float gainBefore = f.bank()->activeProfile()->getGainForBand(Band::Band20m);
         PaGainCalibrationService* s = f.service();
         QCOMPARE(s->start({Band::Band20m}), QString());
         s->go();
@@ -343,7 +342,8 @@ private slots:
         QVERIFY(f.model.isTune());
 
         // Two distinct PA telemetry samples of about 50 W against a 100 W
-        // target: one base-gain correction of about -3 dB.
+        // target: one base-gain correction from the 49.0 dB start, -3 dB
+        // divided by the first upward step's 2.5 dB per dB, to about 47.8 dB.
         quint16 raw = 0;
         while (raw < 4095 && scaleFwdPowerWatts(HPSDRModel::ANVELINAPRO3, raw) < 50.0) {
             ++raw;
@@ -354,7 +354,7 @@ private slots:
         }
         QCOMPARE(s->run().correctionCount(), 1);
         const QString copy = expectedCopy(source);
-        QVERIFY(f.bank()->profileByName(copy)->getGainForBand(Band::Band20m) < gainBefore - 2.0f);
+        QVERIFY(f.bank()->profileByName(copy)->getGainForBand(Band::Band20m) < 49.0f - 1.0f);
 
         s->stop();
         pump();

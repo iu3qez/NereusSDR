@@ -191,10 +191,30 @@ private slots:
         QCOMPARE(defaultPaGainsForBand(HPSDRModel::ANAN_G2,      Band::Band80m),  50.5f);
         QCOMPARE(defaultPaGainsForBand(HPSDRModel::ANAN_G2,      Band::Band6m),   44.6f);
     }
-    void anvelinapro3_hf_byteForByte() {
-        QCOMPARE(defaultPaGainsForBand(HPSDRModel::ANVELINAPRO3, Band::Band160m), 47.9f);
-        QCOMPARE(defaultPaGainsForBand(HPSDRModel::ANVELINAPRO3, Band::Band80m),  50.5f);
-        QCOMPARE(defaultPaGainsForBand(HPSDRModel::ANVELINAPRO3, Band::Band6m),   44.6f);
+    // ANVELINAPRO3 has its own bench row (NereusSDR divergence, 2026-12-09):
+    // one calibrated Anvelina PRO III 100 W, 160 m to 10 m; 6 m keeps the
+    // ANAN7000D row's 44.6 dB.
+    void anvelinapro3_hf_benchRow() {
+        const float row[] = {46.3f, 49.0f, 49.3f, 49.0f, 48.3f, 47.6f,
+                             47.1f, 44.7f, 46.0f, 44.4f, 44.6f};
+        for (int n = 0; n < 11; ++n) {
+            QCOMPARE(defaultPaGainsForBand(HPSDRModel::ANVELINAPRO3, static_cast<Band>(n)),
+                     row[n]);
+        }
+        QCOMPARE(defaultPaGainsForBand(HPSDRModel::ANVELINAPRO3, Band::GEN), 100.0f);
+    }
+    void anvelinapro3_default_adjusts() {
+        QCOMPARE(defaultPaAdjustForBand(HPSDRModel::ANVELINAPRO3, Band::Band20m, 0), 13.0f);
+        QCOMPARE(defaultPaAdjustForBand(HPSDRModel::ANVELINAPRO3, Band::Band20m, 8), -0.1f);
+        QCOMPARE(defaultPaAdjustForBand(HPSDRModel::ANVELINAPRO3, Band::Band160m, 0), 4.0f);
+        QCOMPARE(defaultPaAdjustForBand(HPSDRModel::ANVELINAPRO3, Band::Band10m, 8), 0.1f);
+        // 6 m, the other bands, bad steps and every other model: 0.
+        QCOMPARE(defaultPaAdjustForBand(HPSDRModel::ANVELINAPRO3, Band::Band6m, 0), 0.0f);
+        QCOMPARE(defaultPaAdjustForBand(HPSDRModel::ANVELINAPRO3, Band::GEN, 0), 0.0f);
+        QCOMPARE(defaultPaAdjustForBand(HPSDRModel::ANVELINAPRO3, Band::Band20m, 9), 0.0f);
+        QCOMPARE(defaultPaAdjustForBand(HPSDRModel::ANVELINAPRO3, Band::Band20m, -1), 0.0f);
+        QCOMPARE(defaultPaAdjustForBand(HPSDRModel::ANAN7000D, Band::Band20m, 0), 0.0f);
+        QCOMPARE(defaultPaAdjustForBand(HPSDRModel::ANAN_G2E, Band::Band20m, 0), 0.0f);
     }
     void redpitaya_hf_byteForByte() {
         QCOMPARE(defaultPaGainsForBand(HPSDRModel::REDPITAYA,    Band::Band160m), 47.9f);
