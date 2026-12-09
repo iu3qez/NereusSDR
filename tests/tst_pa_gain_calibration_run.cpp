@@ -252,6 +252,26 @@ private slots:
         QVERIFY(!h.keyed);
     }
 
+    void staleCellIsZeroedBeforeItsKeyDown()
+    {
+        // Bench case: a +11.5 dB cell left at the 10 W step would key
+        // 141 W, above 1.1 x Max Power. The step keys on the base gain alone.
+        FakePaHost h;
+        h.adjustCells[bi(Band::Band20m)][0] = 11.5f;
+        h.adjustCells[bi(Band::Band20m)][3] = -4.0f;
+        PaGainCalibrationRun run(&h);
+        run.setTimings(fastTimings());
+        run.start({Band::Band20m});
+        run.go();
+        QVERIFY(waitState(run, State::AwaitMatrix));
+        run.go();
+        QVERIFY(waitState(run, State::Done));
+        QCOMPARE(run.results().at(0).status, Status::Complete);
+        QVERIFY(run.message().isEmpty());
+        QVERIFY(std::abs(h.adjustCells[bi(Band::Band20m)][0]) < 0.01f);
+        QVERIFY(std::abs(h.adjustCells[bi(Band::Band20m)][3]) < 0.01f);
+    }
+
     void stepsAboveMaxPowerAreNotKeyed()
     {
         FakePaHost h;  // 6 m Max Power is 75 W

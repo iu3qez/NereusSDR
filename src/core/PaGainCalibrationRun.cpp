@@ -576,6 +576,15 @@ void PaGainCalibrationRun::nextMatrixStep()
         bandDone(m_headroom ? BandStatus::HeadroomReached : BandStatus::Complete);
         return;
     }
+    // The step's cell starts at 0, so its key-down runs on the base gain
+    // alone. A cell left from an earlier table could drive the PA far above
+    // the step: +11.5 dB at the 10 W step gives 141 W.
+    const Band band = currentBand();
+    if (m_host->adjust(band, m_step) != 0.0f) {
+        m_host->setAdjust(band, m_step, 0.0f);
+        m_host->saveCopy();
+        m_anyWritten = true;
+    }
     keyReading(Phase::Matrix, stepWatts(m_step));
 }
 
