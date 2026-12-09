@@ -160,6 +160,20 @@ private slots:
         QCOMPARE(PaGainCalibrationService::copyName(QStringLiteral("Bench"),
                                                     QStringLiteral("2026-12-08"), existing),
                  QStringLiteral("AutoCal 2026-12-08 Bench (3)"));
+        // A calibration copy as the source: one prefix, not one per run.
+        const QString repeated = QStringLiteral(
+            "AutoCal 2026-12-09 AutoCal 2026-12-09 AutoCal 2026-12-09 "
+            "Default - ANVELINAPRO3 (2)");
+        QCOMPARE(PaGainCalibrationService::copyName(repeated, QStringLiteral("2026-12-10"), {}),
+                 QStringLiteral("AutoCal 2026-12-10 Default - ANVELINAPRO3"));
+        QCOMPARE(PaGainCalibrationService::copyName(
+                     QStringLiteral("AutoCal 2026-12-09 Bench"), QStringLiteral("2026-12-09"),
+                     {QStringLiteral("AutoCal 2026-12-09 Bench")}),
+                 QStringLiteral("AutoCal 2026-12-09 Bench (2)"));
+        // A user profile keeps its own " (n)".
+        QCOMPARE(PaGainCalibrationService::copyName(QStringLiteral("Bench (2)"),
+                                                    QStringLiteral("2026-12-09"), {}),
+                 QStringLiteral("AutoCal 2026-12-09 Bench (2)"));
     }
 
     void defaultMaxPower()

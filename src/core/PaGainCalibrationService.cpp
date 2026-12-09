@@ -29,6 +29,7 @@
 
 #include <QDate>
 #include <QPointer>
+#include <QRegularExpression>
 #include <QTimer>
 
 #include <algorithm>
@@ -451,7 +452,18 @@ QString PaGainCalibrationService::copyName(const QString& source, const QString&
 {
     // "AutoCal" first keeps clear of the reserved "Default" prefix
     // (setup.cs:23032-23053 [v2.10.3.15] validatePAProfileName).
-    const QString base = QStringLiteral("AutoCal %1 %2").arg(date, source);
+    // A source that is itself a calibration copy drops its "AutoCal <date> "
+    // prefixes and its " (n)" clash counter, so the name does not grow by
+    // one prefix per run.
+    static const QRegularExpression kCopyPrefix(
+        QStringLiteral("^(?:AutoCal \\d{4}-\\d{2}-\\d{2} )+"));
+    static const QRegularExpression kClashCounter(QStringLiteral(" \\(\\d+\\)$"));
+    QString stem = source;
+    if (stem.contains(kCopyPrefix)) {
+        stem.remove(kCopyPrefix);
+        stem.remove(kClashCounter);
+    }
+    const QString base = QStringLiteral("AutoCal %1 %2").arg(date, stem);
     QString name = base;
     for (int n = 2; existing.contains(name, Qt::CaseInsensitive); ++n) {
         name = QStringLiteral("%1 (%2)").arg(base).arg(n);
