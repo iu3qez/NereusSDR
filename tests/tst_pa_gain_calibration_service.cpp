@@ -280,6 +280,24 @@ private slots:
         QCOMPARE(tx.tunePowerLimit(), limitBefore);
     }
 
+    void keysInUsbAndPutsTheModeBack()
+    {
+        // Thetis console.cs:10255: the run transmits in USB. LSB on 60 m is
+        // refused in the United States region.
+        Fixture f;
+        SliceModel* slice = f.slice();
+        slice->setDspMode(DSPMode::LSB);
+        PaGainCalibrationService* s = f.service();
+        QCOMPARE(s->start({Band::Band60m}), QString());
+        s->go();
+        pump();
+        QVERIFY(f.model.isTune());
+        QCOMPARE(slice->dspMode(), DSPMode::USB);
+        s->stop();
+        QTRY_VERIFY(!f.model.isTune());
+        QCOMPARE(slice->dspMode(), DSPMode::LSB);
+    }
+
     void pureSignalIsOffDuringAndBackAfter()
     {
         Fixture f;

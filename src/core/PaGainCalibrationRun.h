@@ -120,9 +120,9 @@ public:
     enum class CopyOutcome { Keep, Revert, Delete };
     virtual void endCopy(CopyOutcome outcome) = 0;
 
-    // Moves the TX slice to `band`'s calibration frequency while unkeyed.
-    // False when the slice is not there afterwards (gone, locked, or no
-    // longer the transmit slice).
+    // Moves the TX slice to `band`'s calibration frequency in USB while
+    // unkeyed. False when the slice is not there afterwards (gone, locked,
+    // or no longer the transmit slice).
     virtual bool selectBand(Band band) = 0;
     // Sets the band's tune power to `watts`, raising its limit if needed.
     virtual void setTunePower(Band band, int watts) = 0;

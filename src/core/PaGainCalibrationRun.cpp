@@ -374,7 +374,7 @@ void PaGainCalibrationRun::keyReading(Phase phase, int watts)
     // the transmit slice since the last one.
     if (!m_host->selectBand(band)) {
         stopWith(QStringLiteral(
-            "Stopped: the transmit slice could not be moved to the calibration frequency."));
+            "Stopped: the transmit slice could not be set to USB on the calibration frequency."));
         return;
     }
     m_phase = phase;

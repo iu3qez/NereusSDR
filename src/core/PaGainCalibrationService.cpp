@@ -228,9 +228,18 @@ public:
         if (!m_slice || m_model->txBoundSlice() != m_slice) {
             return false;
         }
+        // From Thetis console.cs:10254-10255 [v2.10.3.15]: the run transmits
+        // in USB; applyRestore puts the saved mode back, as console.cs:10385.
+        //   DSPMode dsp_mode = _rx1_dsp_mode;			// save current wdsp mode
+        //   RX1DSPMode = DSPMode.USB;					// set wdsp mode to CWL
+        // Set before every key-down, as the frequency is. LSB, for one, is
+        // refused on 60 m in the United States region (BandPlanGuard).
+        if (m_slice->dspMode() != DSPMode::USB) {
+            m_slice->setDspMode(DSPMode::USB);
+        }
         const double hz = PaGainCalibrationRun::bandFrequencyHz(band);
         m_slice->setFrequency(hz);
-        return m_slice->frequency() == hz;
+        return m_slice->dspMode() == DSPMode::USB && m_slice->frequency() == hz;
     }
 
     void setTunePower(Band band, int watts) override
