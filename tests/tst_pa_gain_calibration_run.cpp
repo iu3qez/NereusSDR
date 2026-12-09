@@ -118,8 +118,8 @@ private slots:
     void baseGainCorrectsTowardTarget()
     {
         // 49.0 dB in the copy where the PA needs 48.0 dB: 79.4 W for a
-        // 100 W target, D = -1.0 dB. The first upward step is D / 1.5, to
-        // 48.33 dB (92.6 W); the measured slope is then 1.0, so the second
+        // 100 W target, D = -1.0 dB. The first upward step is D / 2.5, to
+        // 48.6 dB (87.1 W); the measured slope is then 1.0, so the second
         // step reaches 48.0 dB and 100 W.
         FakePaHost h;
         h.trueGain[bi(Band::Band20m)] = 48.0;
@@ -208,7 +208,7 @@ private slots:
     {
         // Bench case, Anvelina on 10 m: 20 W at 49.0 dB and 1.33 dB of
         // output per dB of drive. Thetis's full -6.99 dB step reads 170 W,
-        // over 1.1 x Max Power. The damped step reads about 83 W, and the
+        // over 1.1 x Max Power. The damped step reads about 47 W, and the
         // measured slope then reaches 100 W.
         FakePaHost h;
         h.trueGain[bi(Band::Band10m)] = 43.74;
@@ -226,6 +226,24 @@ private slots:
         QCOMPARE(h.keyCount, 3);
     }
 
+    void steeperPaIsNotOvershot()
+    {
+        // Bench case, Anvelina on 12 m: 27.1 W at 49.0 dB and 1.74 dB of
+        // output per dB of drive. A first step divided by 1.5 read 123.2 W.
+        FakePaHost h;
+        h.trueGain[bi(Band::Band12m)] = 45.74;
+        h.slope[bi(Band::Band12m)] = 1.74;
+        PaGainCalibrationRun run(&h);
+        run.setTimings(fastTimings());
+        run.start({Band::Band12m});
+        run.go();
+        QVERIFY(waitPrompt(run, State::AwaitMatrix, Band::Band12m));
+        QVERIFY(run.message().isEmpty());
+        QVERIFY2(h.maxForward <= 101.0, qPrintable(QString::number(h.maxForward)));
+        QVERIFY(run.results().at(0).baseWithinTolerance);
+        QCOMPARE(h.keyCount, 3);
+    }
+
     void headroomExhaustedRecordsWattsReached()
     {
         // Full drive gives 88 W on 10 m.
@@ -240,9 +258,9 @@ private slots:
         const auto& r = run.results().at(0);
         QVERIFY(std::abs(r.fullDriveWatts - 88.0) < 0.01);
         QVERIFY(!r.baseWithinTolerance);
-        // The gain that gave 88 W stays: 49.0 dB less the damped first
-        // step, D / 1.5 = -0.667 dB.
-        QVERIFY(std::abs(h.gain[bi(Band::Band10m)] - 48.333f) < 0.01f);
+        // The gain that gave 88 W stays: 48.6 dB (87.1 W) after the damped
+        // first step, then 48.0 dB by the measured slope, capped at 88 W.
+        QVERIFY(std::abs(h.gain[bi(Band::Band10m)] - 48.0f) < 0.01f);
         run.skip();
         QVERIFY(waitState(run, State::Done));
         QCOMPARE(run.results().at(0).status, Status::HeadroomReached);
