@@ -154,8 +154,9 @@ public:
 };
 
 // Calibrates PA gain band by band: base gain at the band's Max Power,
-// corrected until within tolerance, then one reading per drive step. Every
-// reading is one TUNE key-down. The operator answers Go, Skip or Stop at
+// corrected until within tolerance, then each drive step, corrected and
+// keyed again until within tolerance (kMaxStepReadings). Every reading is
+// one TUNE key-down. The operator answers Go, Skip or Stop at
 // each prompt.
 class NEREUS_CORE_EXPORT PaGainCalibrationRun : public QObject {
     Q_OBJECT
@@ -204,6 +205,9 @@ public:
     static constexpr int kMaxBaseCorrections = 6;
     // Drive-step watts, one per adjust cell.
     static constexpr int kDriveSteps = PaProfile::kDriveSteps;
+    // At most this many readings per drive step: the step is keyed again
+    // after each correction until it is within tolerance.
+    static constexpr int kMaxStepReadings = 3;
 
     explicit PaGainCalibrationRun(PaGainCalibrationHost* host, QObject* parent = nullptr);
     ~PaGainCalibrationRun() override;
@@ -255,6 +259,7 @@ private:
     void afterBaseReading(double watts);
     void afterMatrixReading(double watts);
     void nextMatrixStep();
+    void keyStep();  // keys the current drive step again
     void bandDone(BandStatus status);
     void advanceBand();
     void stopWith(const QString& reason);
@@ -289,6 +294,11 @@ private:
     double m_prevBaseWatts = 0.0;
     float m_prevBaseGain = 0.0f;
     int m_step = 0;
+    // Readings of the current drive step, and the previous one with the
+    // adjust it was taken at, for the measured slope (0 W: none yet).
+    int m_stepReadings = 0;
+    double m_prevStepWatts = 0.0;
+    double m_prevStepAdjust = 0.0;
     int m_polls = 0;
     bool m_sawSample = false;
     quint64 m_lastSample = 0;

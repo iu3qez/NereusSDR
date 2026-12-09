@@ -38,8 +38,10 @@
 //                readings; Thetis applies the full difference, which
 //                overshot an Anvelina on 12 m and 10 m. At most 6
 //                corrections per band. The first upward step assumes
-//                2.5 dB per dB (12 m measured 1.74). Simo (IU3QEZ),
-//                AI-assisted via Anthropic Claude Code.
+//                2.5 dB per dB (12 m measured 1.74). Each drive step is
+//                keyed again after its correction, with the same slope
+//                rule, until it is within tolerance or after 3 readings.
+//                Simo (IU3QEZ), AI-assisted via Anthropic Claude Code.
 // =================================================================
 
 // --- From console.cs ---
@@ -167,6 +169,27 @@ constexpr double kMinSlope = 0.5;
 constexpr double kMaxSlope = 3.0;
 // A gain change below this is too small to measure a slope across.
 constexpr double kMinSlopeSpanDb = 0.05;
+
+// The drive-step adjust range: PaGainByBandPage's spin boxes, which
+// RadioModel's paValueRangeRefusal also applies (-10 .. 10 dB).
+constexpr double kMinAdjustDb = -10.0;
+constexpr double kMaxAdjustDb = 10.0;
+
+// The slope, in dB of output per dB of drive, a correction is divided by:
+// measured between the previous reading and this one when both exist and
+// the drive moved, else kFirstUpSlope upward and 1.0 downward.
+double correctionSlope(bool upward, double prevWatts, double prevDriveDb, double watts,
+                       double driveDb)
+{
+    const double spanDb = driveDb - prevDriveDb;
+    if (prevWatts > 0.0 && std::abs(spanDb) >= kMinSlopeSpanDb) {
+        const double measured = (PaGainCalibrationRun::wattsToDbm(watts)
+                                 - PaGainCalibrationRun::wattsToDbm(prevWatts))
+            / spanDb;
+        return std::clamp(measured, kMinSlope, kMaxSlope);
+    }
+    return upward ? kFirstUpSlope : 1.0;
+}
 
 // The open-antenna and low-power values of SwrProtectionController's
 // PollPAPWR port: forward above 10 W with forward minus reflected below
@@ -553,12 +576,9 @@ void PaGainCalibrationRun::afterBaseReading(double watts)
     const double diffDbm =
         std::round((wattsToDbm(watts) - wattsToDbm(target)) * kDiffDbmScale) / kDiffDbmScale;
     const float g = m_host->baseGain(band);
-    double slope = watts < target ? kFirstUpSlope : 1.0;
-    const double spanDb = double(m_prevBaseGain) - double(g);  // drive added
-    if (m_prevBaseWatts > 0.0 && std::abs(spanDb) >= kMinSlopeSpanDb) {
-        const double measured = (wattsToDbm(watts) - wattsToDbm(m_prevBaseWatts)) / spanDb;
-        slope = std::clamp(measured, kMinSlope, kMaxSlope);
-    }
+    // A lower base gain is more drive: the drive coordinate is -gain.
+    const double slope = correctionSlope(watts < target, m_prevBaseWatts,
+                                         -double(m_prevBaseGain), watts, -double(g));
     m_prevBaseWatts = watts;
     m_prevBaseGain = g;
     const float newG = std::max(float(g + diffDbm / slope), kMinBaseGainDb);
@@ -589,15 +609,46 @@ void PaGainCalibrationRun::afterMatrixReading(double watts)
 {
     const Band band = currentBand();
     const double target = stepWatts(m_step);
-    // Effective gain is base gain minus the step's adjust, so a reading
-    // above target needs a smaller adjust (a higher effective gain).
+    ++m_stepReadings;
+    auto toNextStep = [this]() {
+        ++m_step;
+        emit changed();
+        scheduleAfterPause(&PaGainCalibrationRun::nextMatrixStep);
+    };
+    if (std::abs(watts - target) <= tolerance(target)) {
+        toNextStep();
+        return;
+    }
+
+    // Effective gain is base gain minus the step's adjust, so a larger
+    // adjust is more drive, and a reading above target needs a smaller one.
+    const double adjust = m_host->adjust(band, m_step);
     const double diffDbm = wattsToDbm(watts) - wattsToDbm(target);
-    m_host->setAdjust(band, m_step, float(m_host->adjust(band, m_step) - diffDbm));
+    const double slope = correctionSlope(watts < target, m_prevStepWatts, m_prevStepAdjust,
+                                         watts, adjust);
+    const double newAdjust = std::clamp(adjust - diffDbm / slope, kMinAdjustDb, kMaxAdjustDb);
+    m_prevStepWatts = watts;
+    m_prevStepAdjust = adjust;
+    if (std::abs(newAdjust - adjust) < 0.001) {
+        // At the end of the adjust range: another key-down cannot help.
+        toNextStep();
+        return;
+    }
+    m_host->setAdjust(band, m_step, float(newAdjust));
     m_host->saveCopy();
     m_anyWritten = true;
-    ++m_step;
+    // The last reading's correction is written but not keyed again.
+    if (m_stepReadings >= kMaxStepReadings) {
+        toNextStep();
+        return;
+    }
     emit changed();
-    scheduleAfterPause(&PaGainCalibrationRun::nextMatrixStep);
+    scheduleAfterPause(&PaGainCalibrationRun::keyStep);
+}
+
+void PaGainCalibrationRun::keyStep()
+{
+    keyReading(Phase::Matrix, stepWatts(m_step));
 }
 
 void PaGainCalibrationRun::nextMatrixStep()
@@ -619,7 +670,10 @@ void PaGainCalibrationRun::nextMatrixStep()
         m_host->saveCopy();
         m_anyWritten = true;
     }
-    keyReading(Phase::Matrix, stepWatts(m_step));
+    m_stepReadings = 0;
+    m_prevStepWatts = 0.0;
+    m_prevStepAdjust = 0.0;
+    keyStep();
 }
 
 void PaGainCalibrationRun::bandDone(BandStatus status)

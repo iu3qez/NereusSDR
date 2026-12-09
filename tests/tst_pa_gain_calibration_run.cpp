@@ -279,7 +279,9 @@ private slots:
         QVERIFY(waitState(run, State::AwaitMatrix));
         run.go();
         QVERIFY(waitState(run, State::Done));
-        QCOMPARE(h.keyCount, 1 + PaGainCalibrationRun::kDriveSteps);
+        // The 60 W step is keyed again after its correction and reads 60 W.
+        QCOMPARE(h.keyCount, 1 + PaGainCalibrationRun::kDriveSteps + 1);
+        QCOMPARE(h.calls.count(QStringLiteral("tune 5 60")), 2);
         const float cell = h.adjustCells[bi(Band::Band20m)][5];
         QVERIFY(std::abs(cell - float(-10.0 * std::log10(63.0 / 60.0))) < 0.01f);
         QVERIFY(h.gain[bi(Band::Band20m)] - cell > h.gain[bi(Band::Band20m)]);
@@ -313,6 +315,41 @@ private slots:
         QVERIFY(run.message().isEmpty());
         QVERIFY(std::abs(h.adjustCells[bi(Band::Band20m)][0]) < 0.01f);
         QVERIFY(std::abs(h.adjustCells[bi(Band::Band20m)][3]) < 0.01f);
+    }
+
+    void steepPaDriveStepsAreKeyedUntilRight()
+    {
+        // 12 m at 1.74 dB of output per dB of drive. With the cell at 0 the
+        // 10 W step reads 5 W and the 30 W step 41.4 W. A correction from
+        // one reading would assume 1 dB per dB and miss; each step is keyed
+        // again until it is within tolerance, at most 3 readings.
+        FakePaHost h;
+        const int b = bi(Band::Band12m);
+        h.trueGain[b] = 45.74;
+        h.slope[b] = 1.74;
+        h.stepError[b][0] = -1.73;
+        h.stepError[b][2] = 0.8;
+        PaGainCalibrationRun run(&h);
+        run.setTimings(fastTimings());
+        run.start({Band::Band12m});
+        run.go();
+        QVERIFY(waitState(run, State::AwaitMatrix));
+        run.go();
+        QVERIFY(waitState(run, State::Done));
+        QCOMPARE(run.results().at(0).status, Status::Complete);
+        for (int k = 0; k < PaGainCalibrationRun::kDriveSteps; ++k) {
+            const int watts = (k + 1) * 10;
+            const QString tune = QStringLiteral("tune %1 %2").arg(b).arg(watts);
+            QVERIFY(h.calls.count(tune) >= 1);
+            QVERIFY(h.calls.count(tune) <= PaGainCalibrationRun::kMaxStepReadings);
+            const double out = h.uncapped(Band::Band12m, watts);
+            QVERIFY2(std::abs(out - watts) <= PaGainCalibrationRun::tolerance(watts),
+                     qPrintable(QStringLiteral("%1 W step reads %2 W").arg(watts).arg(out)));
+        }
+        QCOMPARE(h.calls.count(QStringLiteral("tune %1 10").arg(b)), 3);
+        QCOMPARE(h.calls.count(QStringLiteral("tune %1 30").arg(b)), 3);
+        QCOMPARE(h.calls.count(QStringLiteral("tune %1 20").arg(b)), 1);
+        QVERIFY(h.maxForward <= 101.0);
     }
 
     void stepsAboveMaxPowerAreNotKeyed()

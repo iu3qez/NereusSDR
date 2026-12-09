@@ -1778,8 +1778,8 @@ void PaGainByBandPage::buildCalibrationPanel()
 
     auto* intro = new QLabel(tr(
         "Keys TUNE on each ticked band into a dummy load: base gain at Max Power, "
-        "then one reading per 10 W drive step. Results go into a new copy of the "
-        "active PA profile."), m_calPanel);
+        "then each 10 W drive step, keyed again until it reads right. Results go "
+        "into a new copy of the active PA profile."), m_calPanel);
     intro->setWordWrap(true);
     column->addWidget(intro);
 
