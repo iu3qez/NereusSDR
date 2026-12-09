@@ -28,6 +28,10 @@
 //                 160 m to 6 m moves, every edited band is kept.
 //                 NereusSDR-original. J.J. Boyd (KG4VCF), AI-assisted via
 //                 Anthropic Claude Code.
+//   2026-12-09 - A stored "Default - ANVELINAPRO3" moves, band by band as
+//                 the G2E, to the Anvelina bench row and its default
+//                 drive-step adjusts. NereusSDR-original. Simo (IU3QEZ),
+//                 AI-assisted via Anthropic Claude Code.
 // =================================================================
 
 // --- From setup.cs ---
@@ -306,6 +310,38 @@ void PaProfileManager::load(HPSDRModel connectedModel)
                 qCInfo(lcDsp) << "PA profile" << g2eDefault << "moved" << moved
                               << "bands from the old shared gain row to the G2E row;"
                               << kept << "edited bands kept";
+            }
+        }
+
+        // NereusSDR-original (2026-12-09): ANVELINAPRO3 moved off the same
+        // shared ANAN7000D row (kOldG2eHfGains holds it) to its own bench
+        // row with a default drive-step table. As for the G2E above, each
+        // band 160 m to 6 m of a stored "Default - ANVELINAPRO3" that still
+        // holds the old seed with no adjusts takes the new gain and the new
+        // adjusts; every band the user edited is kept.
+        const QString anvelinaDefault =
+            defaultProfileNameForModel(HPSDRModel::ANVELINAPRO3);
+        auto anvIt = m_profiles.find(anvelinaDefault);
+        if (anvIt != m_profiles.end() && anvIt->isFactoryDefault()
+            && anvIt->model() == HPSDRModel::ANVELINAPRO3) {
+            int moved = 0;
+            for (int n = 0; n < kOldG2eHfBandCount; ++n) {
+                const Band band = static_cast<Band>(n);
+                if (bandHoldsOldG2eSeed(*anvIt, band, kOldG2eHfGains[n])) {
+                    anvIt->setGainForBand(
+                        band, defaultPaGainsForBand(HPSDRModel::ANVELINAPRO3, band));
+                    for (int step = 0; step < PaProfile::kDriveSteps; ++step) {
+                        anvIt->setAdjust(band, step,
+                                         defaultPaAdjustForBand(HPSDRModel::ANVELINAPRO3,
+                                                                band, step));
+                    }
+                    ++moved;
+                }
+            }
+            if (moved > 0) {
+                writeProfileBlob(anvelinaDefault, *anvIt);
+                qCInfo(lcDsp) << "PA profile" << anvelinaDefault << "moved" << moved
+                              << "bands from the old shared gain row to the Anvelina row";
             }
         }
 

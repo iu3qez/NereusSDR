@@ -19,6 +19,13 @@
 //                 and produced audio_volume = 1.0 on out-of-range
 //                 Band casts).  J.J. Boyd (KG4VCF), AI-assisted via
 //                 Anthropic Claude Code.
+//   2026-12-09 — copyBandFrom() and bandRowEquals() (NereusSDR-original)
+//                 for the PA Gain page's Copy Bands. Simo (IU3QEZ),
+//                 AI-assisted via Anthropic Claude Code.
+//   2026-12-09 — resetGainDefaultsForModel() loads the model's default
+//                 drive-step adjusts (defaultPaAdjustForBand, 0 except
+//                 ANVELINAPRO3) where Thetis zeroes them. Simo (IU3QEZ),
+//                 AI-assisted via Anthropic Claude Code.
 // =================================================================
 
 // --- From setup.cs ---
@@ -264,6 +271,31 @@ void PaProfile::copySettings(const PaProfile& other) {
     m_useMaxPower  = other.m_useMaxPower;
 }
 
+// ── copyBandFrom / bandRowEquals ───────────────────────────────────────────
+//
+// NereusSDR-original: copySettings for one band's row.
+void PaProfile::copyBandFrom(const PaProfile& other, Band b) {
+    if (!inRange(b)) {
+        return;
+    }
+    const int idx = static_cast<int>(b);
+    m_gainValues[idx]  = other.m_gainValues[idx];
+    m_gainAdjust[idx]  = other.m_gainAdjust[idx];
+    m_maxPower[idx]    = other.m_maxPower[idx];
+    m_useMaxPower[idx] = other.m_useMaxPower[idx];
+}
+
+bool PaProfile::bandRowEquals(const PaProfile& other, Band b) const noexcept {
+    if (!inRange(b)) {
+        return true;
+    }
+    const int idx = static_cast<int>(b);
+    return m_gainValues[idx] == other.m_gainValues[idx]
+        && m_gainAdjust[idx] == other.m_gainAdjust[idx]
+        && m_maxPower[idx] == other.m_maxPower[idx]
+        && m_useMaxPower[idx] == other.m_useMaxPower[idx];
+}
+
 // ── resetGainDefaultsForModel ──────────────────────────────────────────────
 //
 // From Thetis setup.cs:24027-24046 [v2.10.3.13] — ResetGainDefaultsForModel:
@@ -281,8 +313,11 @@ void PaProfile::copySettings(const PaProfile& other) {
 void PaProfile::resetGainDefaultsForModel(HPSDRModel m) {
     m_model = m;
     for (int n = 0; n < kBandCount; ++n) {
+        // Thetis zeroes the adjusts; NereusSDR loads the model's default
+        // table, which is 0 for every model but ANVELINAPRO3
+        // (defaultPaAdjustForBand, PaGainProfile.h).
         for (int i = 0; i < kDriveSteps; ++i) {
-            m_gainAdjust[n][i] = 0.0f;
+            m_gainAdjust[n][i] = defaultPaAdjustForBand(m, static_cast<Band>(n), i);
         }
         m_maxPower[n] = 0.0f;
         m_useMaxPower[n] = false;

@@ -27,6 +27,9 @@
 //                 see PaProfile.cpp note for safety rationale).
 //                 J.J. Boyd (KG4VCF), AI-assisted via Anthropic
 //                 Claude Code.
+//   2026-12-09 — copyBandFrom() and bandRowEquals() (NereusSDR-original)
+//                 for the PA Gain page's Copy Bands. Simo (IU3QEZ),
+//                 AI-assisted via Anthropic Claude Code.
 // =================================================================
 
 // --- From setup.cs ---
@@ -186,9 +189,20 @@ public:
     /// — matches Thetis CopySettings (setup.cs:24004-24026 [v2.10.3.13]).
     void copySettings(const PaProfile& other);
 
+    /// NereusSDR-original (no Thetis counterpart): copy band `b`'s row,
+    /// the gain, the 9 drive adjusts, max power and its use flag, from
+    /// `other`. The other bands, `name`, `model` and `isFactoryDefault`
+    /// are unchanged. The PA Gain page's "Copy Bands" uses it to merge
+    /// calibration profiles.
+    void copyBandFrom(const PaProfile& other, Band b);
+
+    /// True when band `b`'s row (as copyBandFrom copies it) equals `other`'s.
+    bool bandRowEquals(const PaProfile& other, Band b) const noexcept;
+
     /// Re-seed the gain table from `defaultPaGainsForBand(m, band)` for
-    /// every band, zero the drive adjusts, and clear the max-power use
-    /// flags. Updates `m_model` to `m`. Faithful port of Thetis
+    /// every band, load the drive adjusts from `defaultPaAdjustForBand`
+    /// (0 except ANVELINAPRO3; Thetis zeroes them), and clear the max-power
+    /// use flags. Updates `m_model` to `m`. Port of Thetis
     /// `ResetGainDefaultsForModel` (setup.cs:24027-24046 [v2.10.3.13]).
     void resetGainDefaultsForModel(HPSDRModel m);
 

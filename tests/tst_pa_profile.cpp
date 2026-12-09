@@ -202,6 +202,27 @@ private slots:
         QCOMPARE(p.getMaxPowerUse(Band::Band120m), false);
     }
 
+    // ── 5b. Reset loads the model's default adjusts (NereusSDR) ─────────
+    // Thetis zeroes the adjusts; ANVELINAPRO3 carries a bench table.
+    void reset_loads_anvelina_default_adjusts() {
+        PaProfile anv(QStringLiteral("anv"), HPSDRModel::ANVELINAPRO3, true);
+        QCOMPARE(anv.getGainForBand(Band::Band20m), 47.6f);
+        QCOMPARE(anv.getAdjust(Band::Band20m, 0), 13.0f);
+        QCOMPARE(anv.getAdjust(Band::Band40m, 5), -0.2f);
+        QCOMPARE(anv.getAdjust(Band::Band6m, 0), 0.0f);
+
+        anv.setAdjust(Band::Band20m, 0, 1.0f);
+        anv.resetGainDefaultsForModel(HPSDRModel::ANVELINAPRO3);
+        QCOMPARE(anv.getAdjust(Band::Band20m, 0), 13.0f);
+
+        PaProfile other(QStringLiteral("7000"), HPSDRModel::ANAN7000D, true);
+        for (int n = 0; n < PaProfile::kBandCount; ++n) {
+            for (int step = 0; step < PaProfile::kDriveSteps; ++step) {
+                QCOMPARE(other.getAdjust(static_cast<Band>(n), step), 0.0f);
+            }
+        }
+    }
+
     // ── 6. copySettings deep-copies gainValues + gainAdjust + maxPower ───
     // Thetis setup.cs:24004-24026 [v2.10.3.13].
     void copy_settings_deep_copies_all_fields() {
@@ -227,6 +248,33 @@ private slots:
         QCOMPARE(dst.getAdjust(Band::Band80m, 3), 1.5f);
         QCOMPARE(dst.getMaxPower(Band::Band80m), 200.0f);
         QCOMPARE(dst.getMaxPowerUse(Band::Band80m), true);
+    }
+
+    // ── 6b. copyBandFrom copies one band's row (NereusSDR-original) ─────
+    void copy_band_from_copies_one_row() {
+        PaProfile src(QStringLiteral("src"), HPSDRModel::ANVELINAPRO3, false);
+        PaProfile dst(QStringLiteral("dst"), HPSDRModel::ANVELINAPRO3, false);
+        src.setGainForBand(Band::Band17m, 47.1f);
+        src.setAdjust(Band::Band17m, 0, -0.4f);
+        src.setAdjust(Band::Band17m, 8, 0.3f);
+        src.setMaxPower(Band::Band17m, 90.0f);
+        src.setMaxPowerUse(Band::Band17m, true);
+        src.setGainForBand(Band::Band40m, 45.0f);  // not copied
+        QVERIFY(!dst.bandRowEquals(src, Band::Band17m));
+        QVERIFY(!dst.bandRowEquals(src, Band::Band40m));
+        const float dst40Gain = dst.getGainForBand(Band::Band40m);
+
+        dst.copyBandFrom(src, Band::Band17m);
+
+        QVERIFY(dst.bandRowEquals(src, Band::Band17m));
+        QCOMPARE(dst.getGainForBand(Band::Band17m), 47.1f);
+        QCOMPARE(dst.getAdjust(Band::Band17m, 0), -0.4f);
+        QCOMPARE(dst.getAdjust(Band::Band17m, 8), 0.3f);
+        QCOMPARE(dst.getMaxPower(Band::Band17m), 90.0f);
+        QCOMPARE(dst.getMaxPowerUse(Band::Band17m), true);
+        QCOMPARE(dst.getGainForBand(Band::Band40m), dst40Gain);
+        QVERIFY(!dst.bandRowEquals(src, Band::Band40m));
+        QCOMPARE(dst.name(), QStringLiteral("dst"));
     }
 
     // ── 7. Round-trip serialization ──────────────────────────────────────
