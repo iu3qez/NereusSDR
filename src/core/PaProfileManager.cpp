@@ -36,6 +36,10 @@
 //                 "Default - ANVELINAPRO3" loses them on every band that
 //                 still holds them. NereusSDR-original. Simo (IU3QEZ),
 //                 AI-assisted via Anthropic Claude Code.
+//   2026-12-13 - A band of a stored "Default - ANVELINAPRO3" that still
+//                 holds an earlier default takes the current gain and
+//                 adjusts. NereusSDR-original. Simo (IU3QEZ), AI-assisted
+//                 via Anthropic Claude Code.
 // =================================================================
 
 // --- From setup.cs ---
@@ -231,12 +235,22 @@ constexpr float kOldAnvelinaAdjust[10][9] = {
     { 5.4f,  3.5f, 2.5f,  1.7f,  1.2f,  0.8f,  0.6f,  0.3f,  0.1f},  //  12 m
     { 5.0f,  3.1f, 2.2f,  1.5f,  1.1f,  0.7f,  0.4f,  0.2f,  0.1f},  //  10 m
 };
+// The gains (dB, 160 m .. 6 m) of the same seed, kept in the builds that
+// had no default adjusts.
+constexpr float kOldAnvelinaGains[] = {
+    46.3f, 49.0f, 49.3f, 49.0f, 48.3f, 47.6f,
+    47.1f, 44.7f, 46.0f, 44.4f, 44.6f
+};
+static_assert(sizeof(kOldAnvelinaGains) == sizeof(kOldG2eHfGains));
 constexpr int kOldAnvelinaAdjustBandCount =
     static_cast<int>(sizeof(kOldAnvelinaAdjust) / sizeof(kOldAnvelinaAdjust[0]));
 
 // True when band `band` of `p` still holds all nine of those adjusts.
 bool bandHoldsOldAnvelinaAdjusts(const PaProfile& p, int band) noexcept
 {
+    if (band >= kOldAnvelinaAdjustBandCount) {
+        return false;
+    }
     constexpr float kTolerance = 0.005f;
     for (int step = 0; step < PaProfile::kDriveSteps; ++step) {
         if (std::fabs(p.getAdjust(static_cast<Band>(band), step)
@@ -354,21 +368,39 @@ void PaProfileManager::load(HPSDRModel connectedModel)
         // shared ANAN7000D row (kOldG2eHfGains holds it) to its own bench
         // row. As for the G2E above, each band 160 m to 6 m of a stored
         // "Default - ANVELINAPRO3" that still holds the old seed with no
-        // adjusts takes the new gain; every band the user edited is kept.
-        // (2026-12-13) A band that still holds the default adjusts of
-        // 2026-12-09 gets 0 instead and keeps its gain. With 0 the low
-        // steps give less than their watts until the band is calibrated.
+        // adjusts takes the new values; every band the user edited is kept.
+        // (2026-12-13) So does a band that still holds the gain of
+        // 2026-12-09, with the adjusts of that date or with none. A band
+        // with an edited gain and the adjusts of 2026-12-09 keeps its gain
+        // and gets 0: the current adjusts belong to the current gain. With 0
+        // the low steps give less than their watts until it is calibrated.
         const QString anvelinaDefault =
             defaultProfileNameForModel(HPSDRModel::ANVELINAPRO3);
         auto anvIt = m_profiles.find(anvelinaDefault);
         if (anvIt != m_profiles.end() && anvIt->isFactoryDefault()
             && anvIt->model() == HPSDRModel::ANVELINAPRO3) {
+            const PaProfile current(anvelinaDefault, HPSDRModel::ANVELINAPRO3, true);
             int moved = 0;
             for (int n = 0; n < kOldG2eHfBandCount; ++n) {
                 const Band band = static_cast<Band>(n);
-                if (bandHoldsOldG2eSeed(*anvIt, band, kOldG2eHfGains[n])) {
-                    anvIt->setGainForBand(
-                        band, defaultPaGainsForBand(HPSDRModel::ANVELINAPRO3, band));
+                const bool oldDefault =
+                    bandHoldsOldG2eSeed(*anvIt, band, kOldG2eHfGains[n])
+                    || bandHoldsOldG2eSeed(*anvIt, band, kOldAnvelinaGains[n])
+                    || (std::fabs(anvIt->getGainForBand(band) - kOldAnvelinaGains[n]) < 0.005f
+                        && bandHoldsOldAnvelinaAdjusts(*anvIt, n));
+                if (!oldDefault) {
+                    continue;
+                }
+                // Max-power settings stay as stored.
+                PaProfile next = *anvIt;
+                next.setGainForBand(band, current.getGainForBand(band));
+                for (int step = 0; step < PaProfile::kDriveSteps; ++step) {
+                    next.setAdjust(band, step, current.getAdjust(band, step));
+                }
+                // On the bands without a 2026-12-13 calibration the gain of
+                // 2026-12-09 is still the default: nothing to write.
+                if (!next.bandRowEquals(*anvIt, band)) {
+                    *anvIt = next;
                     ++moved;
                 }
             }
@@ -384,7 +416,7 @@ void PaProfileManager::load(HPSDRModel connectedModel)
             if (moved > 0 || cleared > 0) {
                 writeProfileBlob(anvelinaDefault, *anvIt);
                 qCInfo(lcDsp) << "PA profile" << anvelinaDefault << "moved" << moved
-                              << "bands from the old shared gain row to the Anvelina row and"
+                              << "bands from an earlier default to the current one and"
                               << "cleared the old drive-step adjusts of" << cleared << "bands";
             }
         }

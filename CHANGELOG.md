@@ -27,11 +27,13 @@
 - **Calibration stops when the power disappears.** If the forward power drops
   out during a step, the run unkeys and stops instead of raising the drive.
   The log lists every reading and the reason of a stop.
-- **Anvelina PRO III: the default drive-step values are 0 again.** The old
-  ones gave far too much power at low settings on most bands. A
-  **Default - ANVELINAPRO3** profile that still holds them is corrected when
-  the radio connects; bands you changed are kept. Low settings give less
-  than their watts until you run the calibration.
+- **Anvelina PRO III: new default PA gains on 80, 60, 40 and 30 m.** The gain
+  and the drive-step values come from a new calibration of one radio. On the
+  other bands the default drive-step values are 0 again, because the old ones
+  gave far too much power at low settings; low settings there give less than
+  their watts until you run the calibration. A **Default - ANVELINAPRO3**
+  profile that still holds the old values is corrected when the radio
+  connects; bands you changed are kept.
 
 ### Rotor
 

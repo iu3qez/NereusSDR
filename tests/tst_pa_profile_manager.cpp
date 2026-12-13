@@ -621,7 +621,7 @@ private slots:
     // kept.
 
     // NereusSDR-original (2026-12-09): ANVELINAPRO3 has its own bench row
-    // and no default drive-step adjusts.
+    // and, on 80 m to 30 m, default drive-step adjusts.
     void firstLaunch_seedsAnvelinaBenchRow()
     {
         PaProfileManager mgr;
@@ -632,6 +632,8 @@ private slots:
         QVERIFY(p != nullptr);
         QCOMPARE(p->getGainForBand(Band::Band20m), 47.6f);
         QCOMPARE(p->getAdjust(Band::Band20m, 0), 0.0f);
+        QCOMPARE(p->getGainForBand(Band::Band60m), 50.0f);
+        QCOMPARE(p->getAdjust(Band::Band60m, 0), 4.5f);
         QCOMPARE(p->getGainForBand(Band::Band6m), 44.6f);
         QCOMPARE(p->getAdjust(Band::Band6m, 0), 0.0f);
     }
@@ -666,8 +668,8 @@ private slots:
         const PaProfile* p =
             mgr.profileByName(QStringLiteral("Default - ANVELINAPRO3"));
         QVERIFY(p != nullptr);
-        QCOMPARE(p->getGainForBand(Band::Band40m), 49.0f);
-        QCOMPARE(p->getAdjust(Band::Band40m, 0), 0.0f);
+        QCOMPARE(p->getGainForBand(Band::Band40m), 49.4f);
+        QCOMPARE(p->getAdjust(Band::Band40m, 0), 4.0f);
         QCOMPARE(p->getGainForBand(Band::Band6m), 44.6f);
         QCOMPARE(p->getGainForBand(Band::Band20m), 50.0f);
         QCOMPARE(p->getAdjust(Band::Band20m, 0), 0.0f);
@@ -675,7 +677,7 @@ private slots:
         PaProfile reread;
         QVERIFY(reread.dataFromString(AppSettings::instance().value(
             profileBlobKey(kMacA, QStringLiteral("Default - ANVELINAPRO3"))).toString()));
-        QCOMPARE(reread.getGainForBand(Band::Band40m), 49.0f);
+        QCOMPARE(reread.getGainForBand(Band::Band40m), 49.4f);
     }
 
     // A stored "Default - ANVELINAPRO3" from 2026-12-09 holds one-shot
@@ -721,6 +723,65 @@ private slots:
         QVERIFY(reread.dataFromString(
             AppSettings::instance().value(profileBlobKey(kMacA, name)).toString()));
         QCOMPARE(reread.getAdjust(Band::Band20m, 0), 0.0f);
+    }
+
+    // A band that still holds the 2026-12-09 gain, with the adjusts of that
+    // date or with none, takes the 2026-12-13 gain and adjusts and keeps its
+    // max power. Edited bands are kept, and a second load changes nothing.
+    void reconnect_movesTheOldAnvelinaDefaultToTheCalibratedOne()
+    {
+        const QString name = QStringLiteral("Default - ANVELINAPRO3");
+        const float old40[] = {10.1f, 5.0f, 2.3f, 0.9f, 0.3f, -0.2f, -0.3f, -0.2f, -0.2f};
+        const float old160[] = {4.0f, 1.5f, 0.2f, -0.5f, -0.6f, -0.6f, -0.6f, -0.3f, -0.3f};
+        PaProfile stored(name, HPSDRModel::ANVELINAPRO3, /*isFactoryDefault=*/true);
+        stored.setGainForBand(Band::Band40m, 49.0f);
+        stored.setGainForBand(Band::Band30m, 48.3f);
+        stored.setGainForBand(Band::Band60m, 49.3f);
+        stored.setGainForBand(Band::Band80m, 50.4f);
+        for (int step = 0; step < PaProfile::kDriveSteps; ++step) {
+            stored.setAdjust(Band::Band40m, step, old40[step]);
+            stored.setAdjust(Band::Band160m, step, old160[step]);
+            stored.setAdjust(Band::Band30m, step, 0.0f);
+            stored.setAdjust(Band::Band60m, step, 1.0f);
+            stored.setAdjust(Band::Band80m, step, 0.0f);
+        }
+        stored.setMaxPower(Band::Band40m, 80.0f);
+        stored.setMaxPowerUse(Band::Band40m, true);
+        {
+            PaProfileManager seed;
+            seed.setMacAddress(kMacA);
+            seed.load(HPSDRModel::ANVELINAPRO3);
+            QVERIFY(seed.saveProfile(name, stored));
+        }
+
+        PaProfileManager mgr;
+        mgr.setMacAddress(kMacA);
+        mgr.load(HPSDRModel::ANVELINAPRO3);
+        const PaProfile* p = mgr.profileByName(name);
+        QVERIFY(p != nullptr);
+        QCOMPARE(p->getGainForBand(Band::Band40m), 49.4f);
+        QCOMPARE(p->getAdjust(Band::Band40m, 0), 4.0f);
+        QCOMPARE(p->getAdjust(Band::Band40m, 8), -0.1f);
+        QCOMPARE(p->getMaxPower(Band::Band40m), 80.0f);
+        QVERIFY(p->getMaxPowerUse(Band::Band40m));
+        QCOMPARE(p->getGainForBand(Band::Band30m), 48.7f);
+        QCOMPARE(p->getAdjust(Band::Band30m, 0), 4.6f);
+        // Not calibrated: the gain stays and the old adjusts go.
+        QCOMPARE(p->getGainForBand(Band::Band160m), 46.3f);
+        QCOMPARE(p->getAdjust(Band::Band160m, 0), 0.0f);
+        // Edited adjusts, then an edited gain.
+        QCOMPARE(p->getGainForBand(Band::Band60m), 49.3f);
+        QCOMPARE(p->getAdjust(Band::Band60m, 0), 1.0f);
+        QCOMPARE(p->getGainForBand(Band::Band80m), 50.4f);
+        QCOMPARE(p->getAdjust(Band::Band80m, 0), 0.0f);
+
+        const QString blob =
+            AppSettings::instance().value(profileBlobKey(kMacA, name)).toString();
+        PaProfileManager again;
+        again.setMacAddress(kMacA);
+        again.load(HPSDRModel::ANVELINAPRO3);
+        QCOMPARE(AppSettings::instance().value(profileBlobKey(kMacA, name)).toString(), blob);
+        QCOMPARE(again.profileByName(name)->getAdjust(Band::Band40m, 0), 4.0f);
     }
 
     void reconnect_movesUntouchedOldG2eSeed()
