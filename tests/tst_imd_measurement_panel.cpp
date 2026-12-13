@@ -8,6 +8,16 @@
 //   2026-11-27 - renderedFixtures reads the GPU frame after the resize
 //                 settle, not one drawn while a size was held. J.J. Boyd
 //                 (KG4VCF), AI-assisted via Anthropic Claude Code.
+//   2026-12-03 - The inspector selection cases seed again until the
+//                 spectrum holds its size, as renderedFixtures does.
+//                 Brian Sutton (W4KZO), AI-assisted via Anthropic Claude
+//                 Code.
+//   2026-12-09 - renderedFixtures seeds again when the last relayout still
+//                 moved the spectrum (it retires the frame, and the render
+//                 showed no products: CI run 2719, Linux 3/4), fails if the
+//                 layout never holds still, and says the sizes when the
+//                 products are missing. Brian Sutton (W4KZO), AI-assisted
+//                 via Claude Code / Opus 5.5.
 #include <QtTest>
 #include <QDir>
 #include <QGridLayout>
@@ -89,6 +99,19 @@ int inkPixels(const QImage& image, const QColor& ink) {
 // A new frame changes label text, and Qt lays the panel out again on a posted
 // LayoutRequest. A capture taken before that request runs shows the old heights.
 void settleLayouts() { QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest); }
+// The first readings relayout the rail and inspector, which can resize the
+// spectrum and retire the frame seeded at the old size: seed again until the
+// spectrum holds its size, so the panels read a frame of the shown width.
+void seedAtSettledWidth(SpectrumWidget& spectrum) {
+    for (int pass = 0; pass < 4; ++pass) {
+        const QSize seededAt = spectrum.size();
+        ImdSpectrumTestAccess::seedVisiblePixels(spectrum, pixels(spectrum.width()));
+        settleLayouts();
+        QCoreApplication::processEvents();
+        if (spectrum.size() == seededAt) { break; }
+    }
+    settleLayouts();
+}
 QString textOf(QWidget& widget, const char* name) { return widget.findChild<QLabel*>(QString::fromLatin1(name))->text(); }
 }
 class TestImdMeasurementPanel : public QObject {
@@ -185,8 +208,7 @@ private slots:
         pan.show();
         QVERIFY(QTest::qWaitForWindowExposed(&pan));
         QTest::qWait(40);
-        ImdSpectrumTestAccess::seedVisiblePixels(*spectrum, pixels(spectrum->width()));
-        settleLayouts();
+        seedAtSettledWidth(*spectrum);
         ImdMeasurementPanel* inspector = pan.imdInspector();
         QVERIFY(inspector->isVisible());
         QLabel* selection = inspector->findChild<QLabel*>(QStringLiteral("ImdSelection"));
@@ -373,8 +395,7 @@ private slots:
         pan.show();
         QVERIFY(QTest::qWaitForWindowExposed(&pan));
         QTest::qWait(40);
-        ImdSpectrumTestAccess::seedVisiblePixels(*pan.spectrumWidget(), pixels(pan.spectrumWidget()->width()));
-        settleLayouts();
+        seedAtSettledWidth(*pan.spectrumWidget());
         const auto& frame = pan.spectrumWidget()->imdMeasurementFrame();
         QCOMPARE(frame.status, ImdStatus::Valid);
         QVERIFY(pan.imdInspector()->isVisible());
@@ -515,8 +536,9 @@ private slots:
         // The new readings relayout the rail and inspector, which can resize the
         // spectrum and retire the frame seeded at the old size: seed again until
         // the layout holds still, so captures show settled geometry.
-        for (int pass = 0; pass < 4; ++pass) {
-            const QSize seededAt = spectrum->size();
+        QSize seededAt;
+        const auto seed = [&]() {
+            seededAt = spectrum->size();
             QVector<float> input = pixels(spectrum->width());
             if (condition == 1) { input[qRound(.875 * (input.size() - 1))] = -120; }
             if (condition == 2) { // Actual resolved fundamentals ground expected fifth products outside the visible grid.
@@ -525,10 +547,21 @@ private slots:
             ImdSpectrumTestAccess::seedVisiblePixels(*spectrum, input);
             settleLayouts();
             QCoreApplication::processEvents();
+        };
+        for (int pass = 0; pass < 8; ++pass) {
+            seed();
             if (spectrum->size() == seededAt) { break; }
         }
+        QVERIFY2(spectrum->size() == seededAt, "the spectrum never held its size after a seed");
         if (condition == 3) { spectrum->setTestingIMD(false); }
         settleLayouts();
+        // A relayout this late (a busy runner) also retires the frame: the
+        // render then shows no products. Seed it again at the settled size.
+        if (condition != 3 && spectrum->size() != seededAt) {
+            seed();
+            settleLayouts();
+            QVERIFY2(spectrum->size() == seededAt, "the spectrum moved again after the last seed");
+        }
         QCOMPARE(pan.width(), width);
         QVERIFY(pan.imdRail()->geometry().bottom() < spectrum->geometry().top());
         if (inspector) {
@@ -539,7 +572,12 @@ private slots:
         }
         const QImage cpu = ImdSpectrumTestAccess::render(*spectrum);
         if (condition == 0) {
-            for (int index : {0, 2, 4}) { QVERIFY(inkPixels(cpu, PureSignalViewStyle::product(index)) > 8); }
+            for (int index : {0, 2, 4}) {
+                const int ink = inkPixels(cpu, PureSignalViewStyle::product(index));
+                QVERIFY2(ink > 8, qPrintable(QStringLiteral("product %1: %2 px; spectrum %3x%4, seeded at %5x%6")
+                                                 .arg(index).arg(ink).arg(spectrum->width()).arg(spectrum->height())
+                                                 .arg(seededAt.width()).arg(seededAt.height())));
+            }
         }
         if (condition == 3) {
             for (int index : {0, 2, 4}) { QCOMPARE(inkPixels(cpu, PureSignalViewStyle::product(index)), 0); }
@@ -563,6 +601,15 @@ private slots:
         QSignalSpy frames(spectrum, &QRhiWidget::frameSubmitted);
         NEREUS_VERIFY_FRAME(NativeWindowFrames::requestFrame(*spectrum, frames, 2000));
         qInfo() << "Native QRhi frameSubmitted observed; framebuffer acceptance";
+        // A native frame can finish a pending inspector relayout on macOS.
+        // Refresh the synthetic input at that final pixel width before readback.
+        if (condition != 3 && spectrum->size() != seededAt) {
+            spectrum->setFixedSize(spectrum->size());
+            seed();
+            QTRY_VERIFY_WITH_TIMEOUT(!spectrum->resizeSettlingForTest(), 2000);
+            NEREUS_VERIFY_FRAME(NativeWindowFrames::requestFrame(*spectrum, frames, 2000));
+            QCOMPARE(spectrum->size(), seededAt);
+        }
         const QImage gpu = spectrum->grabFramebuffer();
         QVERIFY(!gpu.isNull());
         if (condition == 0) { for (int index : {0, 2, 4}) { QVERIFY(inkPixels(gpu, PureSignalViewStyle::product(index)) > 8); } }

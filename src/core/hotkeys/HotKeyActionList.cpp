@@ -61,7 +61,8 @@ QList<HotKeyAction> buildActions()
     // Zero beat: the container's 0 Beat button on the target slice. Thetis's
     // key is Alt+Z (console.cs:26578 `else if (e.Alt && !e.Control)`, :26702
     // `case Keys.Z` [v2.10.3.15]), but the Keyboard page's map has no Alt
-    // layer, so it has no default key (maintainer, 2026-12-07), as VOX.
+    // layer, so it has no default key (IU3QEZ, 2026-12-07; for maintainer review),
+    // as VOX.
     add(QStringLiteral("tune.zerobeat"), QStringLiteral("Zero beat"), tuning, G::Press, false, S::Slice, {});
     add(QStringLiteral("slice.next"), QStringLiteral("Next slice"), tuning, G::Press, false, S::Window, {QStringLiteral("`")});
 

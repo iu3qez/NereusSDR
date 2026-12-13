@@ -1326,6 +1326,9 @@ table.
 | `recordingsVersion` | 4 |
 | `txSsbModMonitorVersion` | 1 |
 | `zeroBeatVersion` | 1 |
+| `hfAutoVersion` | 1 |
+| `audioToolsVersion` | 1 |
+| `usbBcdVersion` | 1 |
 
 <!-- /surface -->
 
@@ -2838,7 +2841,10 @@ older window sees only the values it was built for.
 | 121 | `recordingsVersion` | `i64` |
 | 122 | `txSsbModMonitorVersion` | `i64` |
 | 123 | `zeroBeatVersion` | `i64` |
-| 124 | `coreBuildInfo` | `utf8` |
+| 124 | `hfAutoVersion` | `i64` |
+| 125 | `audioToolsVersion` | `i64` |
+| 126 | `usbBcdVersion` | `i64` |
+| 127 | `coreBuildInfo` | `utf8` |
 
 <!-- /surface -->
 
@@ -5720,8 +5726,16 @@ the take, so `slices` is `[{sliceId, letter, frequencyHz, mode, band,
 incarnation, controlRevision}]`; a peer below 2 is sent `takeBack` false
 and the entry without `incarnation` and `controlRevision`, exactly as
 before),
-`graceEnded`, `slicesNotRestored`, `antennaKept` and `tuneEnded` (about
-the device's own state: no `by` keys, no Take it back). `tuneEnded`
+`graceEnded`, `slicesNotRestored`, `antennaKept`, `tuneEnded` and
+`newSliceBand` (about the device's own state: no `by` keys, no Take it
+back). `newSliceBand` (PR 816) tells a device that a slice it added
+(`addSlice`, `addSliceOnPan`) opened on the band of the slice it was
+copied from, because Setup > General > New Slice names a band no receiver
+could be given to; its words are the Core window's own ("The new slice
+opened on the band you are on. No receiver is free for 20m."), and its
+`slices` is the new slice. A slice the Core's own window added tells no
+device. A window or phone that does not know the kind shows it as any
+other notice; a Core without it says nothing, as before. `tuneEnded`
 (iPhone app plan Task 77 fix round 4) tells a device that its accepted
 `tx.tunerTune` ended without keying because the Power Genius did not go
 to standby for it (it never reported standby within 1.5 s, or was put
@@ -6287,6 +6301,8 @@ computer, never sent). `classifySettingsKey` (`SettingsScope.cpp`) decides:
 | 2. prefix | `Snb` | station |
 | 2. prefix | `Rade` | station |
 | 2. prefix | `filters/` | station |
+| 2. prefix | `NewSlice/` | station |
+| 2. prefix | `AudioTools/` | station |
 | 2. prefix | `DisplayGridMax_` | station |
 | 2. prefix | `DisplayGridMin_` | station |
 | 2. prefix | `Tci` | operatorLocal |
@@ -6338,6 +6354,7 @@ computer, never sent). `classifySettingsKey` (`SettingsScope.cpp`) decides:
 | 3. whole key | `MultimeterDelayMs` | station |
 | 3. whole key | `NetworkWatchdogEnabled` | station |
 | 3. whole key | `LimitFiltersToSidebands` | station |
+| 3. whole key | `ZeroBeatRIT` | station |
 | 3. whole key | `MoxTimeOutEnabled` | station |
 | 3. whole key | `MoxTimeOutSeconds` | station |
 | 3. whole key | `PingTimeOutEnabled` | station |
@@ -6858,6 +6875,10 @@ letter, controllerDeviceId}`) in its `values` (section 7.5).
 | `station.settingsExport.begin` | none | `settingsBackupVersion` | 1 | 11 |
 | `station.settingsExport.read` | `transferId` utf8, `offset` i64 | `settingsBackupVersion` | 1 | 11 |
 | `station.settingsExport.cancel` | `transferId` utf8 | `settingsBackupVersion` | 1 | 11 |
+| `hfAuto.read` | none | `hfAutoVersion` | 1 | 11 |
+| `audioTools.read` | `channel` i64, `flags` i64 | `audioToolsVersion` | 1 | 11 |
+| `audioTools.resetGuards` | `token` utf8 | `audioToolsVersion` | 1 | 11 |
+| `usbBcd.adapter` | `request` utf8 | `usbBcdVersion` | 1 | 11 |
 
 <!-- /surface -->
 

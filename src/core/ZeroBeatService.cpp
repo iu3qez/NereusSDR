@@ -16,6 +16,8 @@
 //
 // =================================================================
 // Modification history (NereusSDR):
+//   2026-12-12 - #864. Keep frequency acquisition on raw input.
+//                J.J. Boyd (KG4VCF), AI-assisted via OpenAI Codex.
 //   2026-12-07 - Reimplemented in C++20/Qt6 for NereusSDR by Simo
 //                (IU3QEZ), with AI-assisted transformation via Anthropic
 //                Claude Code. The Core's zero beat: it captures one
@@ -49,6 +51,8 @@
 //                restarts the average. The timeout covers every frame;
 //                when it expires after at least one, the frames so far
 //                are searched.
+//   2026-12-12 - JJ Boyd with OpenAI Codex. Discard a measurement when
+//                control of its slice changes before the final frame.
 // =================================================================
 
 // --- From console.cs ---
@@ -111,6 +115,7 @@
 #include "core/AppSettings.h"
 #include "core/ControlRanges.h"
 #include "core/CwTypes.h"
+#include "core/SliceOwnership.h"
 #include "core/ZeroBeat.h"
 #include "core/session/media/DaemonSpectrumSource.h"
 #include "core/spectrum/FftEnginePool.h"
@@ -129,7 +134,8 @@ class ZeroBeatService::ModelHost final : public ZeroBeatHost {
 public:
     explicit ModelHost(RadioModel* model)
         : m_model(model)
-        , m_source(std::make_unique<DaemonSpectrumSource>())
+        , m_source(std::make_unique<DaemonSpectrumSource>(
+              nullptr, DaemonSpectrumSource::RadioInput::Raw))
     {
         m_source->setRadioModel(model);
         QObject::connect(m_source.get(), &DaemonSpectrumSource::frameAvailable, m_source.get(),
@@ -236,10 +242,7 @@ ZeroBeatService::ZeroBeatService(RadioModel* model, QObject* parent)
         if (!m_busy) {
             return;
         }
-        if (m_frames > 0) {
-            searchAverage();  // fewer than kAverageFrames: the frames so far
-            return;
-        }
+        // Partial measurements can follow a retune. Require a full average.
         finish(false, 0);  // if (flag == 0) return -1;  [console.cs:36234]
     });
 }
@@ -327,8 +330,26 @@ QString ZeroBeatService::request(int sliceId)
     m_busy = true;
     m_powerSum.clear();
     m_frames = 0;
+    const quint64 generation = ++m_generation;
+    // The requesting device may lose control and get it back between
+    // frames. Only the original period of control can use this average.
+    const quint64 revision = m_model->sliceOwnership()->controlRevision(m_sliceId);
+    m_receiverChanged = false;
+    const auto invalidate = [this]() { m_receiverChanged = true; };
+    m_watch = {
+        connect(slice, &SliceModel::frequencyChanged, this, invalidate),
+        connect(slice, &SliceModel::filterChanged, this, invalidate),
+        connect(slice, &SliceModel::dspModeChanged, this, invalidate),
+        connect(slice, &SliceModel::ritEnabledChanged, this, invalidate),
+        connect(slice, &SliceModel::ritHzChanged, this, invalidate),
+        connect(slice, &SliceModel::streamIndexChanged, this, invalidate)
+    };
     if (!host()->beginCapture(stream, fftSize, fps,
-                              [this](const ZeroBeatFrame& frame) { onFrame(frame); })) {
+                              [this, generation, revision](const ZeroBeatFrame& frame) {
+                                  if (generation == m_generation) { onFrame(frame, revision); }
+                              })) {
+        for (const auto& watch : m_watch) { disconnect(watch); }
+        m_watch.clear();
         m_busy = false;
         m_slice = nullptr;
         m_sliceId = -1;
@@ -344,13 +365,15 @@ QString ZeroBeatService::request(int sliceId)
 
 // Each frame of the capture: its power is added to the sum until
 // kAverageFrames frames are in, then the mean is searched.
-void ZeroBeatService::onFrame(const ZeroBeatFrame& frame)
+void ZeroBeatService::onFrame(const ZeroBeatFrame& frame, quint64 controlRevision)
 {
     if (!m_busy) {
         return;
     }
-    if (m_slice.isNull()) {
-        finish(false, 0);  // the slice closed while waiting
+    if (m_receiverChanged || !host()->radioLive() || m_slice.isNull()
+        || m_model->sliceById(m_sliceId) != m_slice
+        || m_model->sliceOwnership()->controlRevision(m_sliceId) != controlRevision) {
+        finish(false, 0);  // the slice closed while waiting, changed or passed to another controller
         return;
     }
     if (frame.binsLinear.isEmpty() || !(frame.sampleRateHz > 0.0)) {
@@ -424,7 +447,7 @@ void ZeroBeatService::searchAverage()
                                  .value(QLatin1String(kZeroBeatRitKey), QStringLiteral("False"))
                                  .toString() == QStringLiteral("True");
     if (zeroBeatRit) {
-        slice->setRitHz(slice->ritHz() + deltaHz);
+        slice->setRitHz((slice->ritEnabled() ? slice->ritHz() : 0) + deltaHz);
         slice->setRitEnabled(true);
     } else {
         slice->setFrequency(slice->frequency() + double(deltaHz));
@@ -434,6 +457,9 @@ void ZeroBeatService::searchAverage()
 
 void ZeroBeatService::finish(bool found, int deltaHz)
 {
+    ++m_generation;
+    for (const auto& watch : m_watch) { disconnect(watch); }
+    m_watch.clear();
     m_timeout.stop();
     host()->endCapture();
     m_busy = false;
