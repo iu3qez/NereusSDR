@@ -2,10 +2,12 @@
 // comments. No Thetis logic is ported here; this file is NereusSDR-original.
 //
 // =================================================================
-// A fake PA for PaGainCalibrationRun. Output power follows the dB law of
-// the real drive path: out = commanded W x 10^((trueGain - effectiveGain)
-// / 10), where effectiveGain is the copy's base gain minus the drive step's
-// adjust. Output is capped at a per-band ceiling to model drive headroom.
+// A fake PA for PaGainCalibrationRun. As in the radio, the output depends
+// only on the drive: commanded dBm minus the copy's effective gain (base
+// gain minus the drive step's adjust). Drive to output is either a straight
+// line in dB through (Max Power - trueGain, Max Power) with a per-band
+// slope, or a table of points. Output is capped at a per-band ceiling to
+// model drive headroom, and reads 0 below the meter's threshold.
 // Each meter read is a new telemetry sample unless frozen. Nothing here
 // touches a radio.
 // =================================================================
@@ -14,6 +16,7 @@
 
 #include <QString>
 #include <QStringList>
+#include <QVector>
 
 #include <algorithm>
 #include <array>
@@ -21,6 +24,8 @@
 #include <deque>
 #include <map>
 #include <optional>
+#include <utility>
+#include <vector>
 
 #include "core/PaGainCalibrationRun.h"
 
@@ -36,7 +41,6 @@ public:
             maxPower[b] = (b == int(Band::Band6m)) ? 75.0 : 100.0;
             ceiling[b] = 1000.0;
             adjustCells[b].fill(0.0f);
-            stepError[b].fill(0.0);
             slope[b] = 1.0;
         }
     }
@@ -61,7 +65,7 @@ public:
     double protect = 1.0;
     bool highSwrFlag = false;
     int tripBand = -1;     // highSwr() goes true while keyed on this band
-    int tripAtWatts = -1;  // ... at this tune power
+    double tripAtWatts = 0.0;  // ... with at least this output
     double limit = 3.0;
     bool frozenSample = false;
     std::deque<double> script;  // forward readings, one per sample, if set
@@ -74,41 +78,61 @@ public:
     std::array<double, 11> maxPower{};
     std::array<double, 11> ceiling{};
     std::array<std::array<float, 9>, 11> adjustCells{};
-    std::array<std::array<double, 9>, 11> stepError{};  // dB, true gain offset per step
     // dB of output per dB of drive (1.0 is a linear PA).
     std::array<double, 11> slope{};
+    // Drive dBm to output dBm, rising; used in place of the line when set.
+    std::array<QVector<std::pair<double, double>>, 11> curve{};
+    double meterThreshold = 0.0;  // output below this reads meterRest
+    double meterRest = 0.0;
+    double dropAtWatts = 0.0;  // the output stops for good at this power
+    mutable bool dropped = false;
+    std::vector<double> keyPeaks;  // the metered output of each key-down
+    double maxActual = 0.0;        // highest output, metered or not
     mutable double maxForward = 0.0;  // highest forward reading taken
     int saves = 0;
 
     static int idx(Band b) { return int(b); }
 
+    // PaProfile::getGainForBand with calcDriveAdjust's interpolation.
     double effectiveGain(Band b, int watts) const
     {
-        const int i = idx(b);
-        if (watts % 10 == 0 && watts >= 10 && watts <= 90) {
-            return gain[i] - adjustCells[i][watts / 10 - 1];
+        const auto& cells = adjustCells[idx(b)];
+        auto cell = [&cells](int step) { return step < 1 || step > 9 ? 0.0 : double(cells[step - 1]); };
+        if (watts <= 0 || watts >= 100) {
+            return gain[idx(b)];
         }
-        return gain[i];
+        const double frac = (watts % 10) / 10.0;
+        return gain[idx(b)] - (cell(watts / 10) * (1.0 - frac) + cell(watts / 10 + 1) * frac);
     }
-    double trueGainAt(Band b, int watts) const
+    double driveDbm(Band b, int watts) const
     {
-        const int i = idx(b);
-        if (watts % 10 == 0 && watts >= 10 && watts <= 90) {
-            return trueGain[i] + stepError[i][watts / 10 - 1];
-        }
-        return trueGain[i];
+        return PaGainCalibrationRun::wattsToDbm(watts) - effectiveGain(b, watts);
     }
     double uncapped(Band b, int watts) const
     {
-        return watts
-            * std::pow(10.0, slope[idx(b)] * (trueGainAt(b, watts) - effectiveGain(b, watts)) / 10.0);
+        const int i = idx(b);
+        const double drive = driveDbm(b, watts);
+        const double top = PaGainCalibrationRun::wattsToDbm(maxPower[i]);
+        double out = top + slope[i] * (drive - (top - trueGain[i]));
+        const auto& points = curve[i];
+        if (points.size() >= 2) {
+            int k = 0;
+            while (k < points.size() - 2 && drive > points[k + 1].first) {
+                ++k;
+            }
+            const auto& [x0, y0] = points[k];
+            const auto& [x1, y1] = points[k + 1];
+            out = y0 + (y1 - y0) * (drive - x0) / (x1 - x0);
+        }
+        return std::pow(10.0, out / 10.0) / 1000.0;
     }
     double output() const
     {
         if (!keyed) {
             return 0.0;
         }
-        return std::min(uncapped(selected, tuneWatts), ceiling[idx(selected)]);
+        const double out = std::min(uncapped(selected, tuneWatts), ceiling[idx(selected)]);
+        return dropped || out < meterThreshold ? meterRest : out;
     }
 
     // PaGainCalibrationHost.
@@ -148,6 +172,9 @@ public:
         }
         keyed = true;
         ++keyCount;
+        keyPeaks.push_back(output());
+        maxActual = std::max(maxActual,
+                             std::min(uncapped(selected, tuneWatts), ceiling[idx(selected)]));
         return {};
     }
     void unkeyTune() override
@@ -167,6 +194,10 @@ public:
                 lastForward = output();
             }
             maxForward = std::max(maxForward, lastForward);
+            // This sample still has the power; the next ones do not.
+            if (dropAtWatts > 0.0 && lastForward >= dropAtWatts) {
+                dropped = true;
+            }
         }
         return sample;
     }
@@ -176,7 +207,7 @@ public:
     bool highSwr() const override
     {
         return highSwrFlag
-            || (keyed && idx(selected) == tripBand && tuneWatts == tripAtWatts);
+            || (keyed && idx(selected) == tripBand && output() >= tripAtWatts);
     }
     double swrLimit() const override { return limit; }
     bool copyIsActive() const override { return active; }
@@ -190,6 +221,8 @@ public:
     {
         return uncapped(b, watts) >= ceiling[idx(b)];
     }
+    int driveByte(Band, int) const override { return 0; }
+    QString paReadingsText() const override { return {}; }
 };
 
 } // namespace NereusSDR::PaGainCalTest

@@ -142,6 +142,33 @@ QString expectedCopy(const QString& source)
         .arg(QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd")), source);
 }
 
+// Finishes 20 m in one reading: with a Max Power of 10 W the band has only
+// its full-power step, and the meter reads 10 W. 17 m stays to do, so a stop
+// has something to keep or revert.
+void finishTwentyMeters(Fixture& f, PaGainCalibrationService* s)
+{
+    PaProfileManager* bank = f.bank();
+    PaProfile source = *bank->activeProfile();
+    source.setMaxPower(Band::Band20m, 10.0f);
+    QVERIFY(bank->saveProfile(bank->activeProfileName(), source));
+
+    QCOMPARE(s->start({Band::Band20m, Band::Band17m}), QString());
+    QCOMPARE(s->run().state(), State::AwaitFull);
+    s->go();
+    pump();
+    QVERIFY(f.model.isTune());
+    quint16 raw = 0;
+    while (raw < 4095 && scaleFwdPowerWatts(HPSDRModel::ANVELINAPRO3, raw) < 10.0) {
+        ++raw;
+    }
+    for (int i = 0; i < 6 && s->run().currentBand() == Band::Band20m; ++i) {
+        f.model.handlePaTelemetryForTest(raw, 0, 0, 0, 0, 0);
+        QTest::qWait(30);
+    }
+    QCOMPARE(s->run().currentBand(), Band::Band17m);
+    QCOMPARE(s->run().results().at(0).status, PaGainCalibrationRun::BandStatus::Complete);
+}
+
 } // namespace
 
 class TestPaGainCalibrationService : public QObject {
@@ -228,7 +255,7 @@ private slots:
         const QString source = f.bank()->activeProfileName();
         QCOMPARE(f.service()->start({Band::Band40m}), QString());
         QCOMPARE(f.bank()->activeProfileName(), expectedCopy(source));
-        QCOMPARE(f.model.paGainCalibrationRun()->state(), State::AwaitBase);
+        QCOMPARE(f.model.paGainCalibrationRun()->state(), State::AwaitSteps);
         QVERIFY(!f.model.isTune());
     }
 
@@ -243,7 +270,7 @@ private slots:
         QCOMPARE(f.model.transmitModel().tunePowerForBand(Band::Band40m), 100);
         QCOMPARE(f.model.transmitModel().tuneDrivePowerSource(), DrivePowerSource::TuneSlider);
         QVERIFY(f.model.isTune());
-        QCOMPARE(s->run().state(), State::BaseKeying);
+        QCOMPARE(s->run().state(), State::StepsKeying);
         s->stop();
         QTRY_VERIFY(!f.model.isTune());
     }
@@ -329,7 +356,7 @@ private slots:
         QCOMPARE(ps->isAutoCalEnabled(), autoBefore);
     }
 
-    void stopBeforeAnyCorrectionDeletesTheCopy()
+    void stopBeforeAnyBandIsFinishedDeletesTheCopy()
     {
         Fixture f;
         const QString source = f.bank()->activeProfileName();
@@ -348,27 +375,11 @@ private slots:
     {
         Fixture f;
         const QString source = f.bank()->activeProfileName();
-        const QString sourceData = f.bank()->activeProfile()->dataToString();
         PaGainCalibrationService* s = f.service();
-        QCOMPARE(s->start({Band::Band20m}), QString());
-        s->go();
-        pump();
-        QVERIFY(f.model.isTune());
-
-        // Two distinct PA telemetry samples of about 50 W against a 100 W
-        // target: one base-gain correction from the 49.0 dB start, -3 dB
-        // divided by the first upward step's 2.5 dB per dB, to about 47.8 dB.
-        quint16 raw = 0;
-        while (raw < 4095 && scaleFwdPowerWatts(HPSDRModel::ANVELINAPRO3, raw) < 50.0) {
-            ++raw;
-        }
-        for (int i = 0; i < 6 && s->run().correctionCount() == 0; ++i) {
-            f.model.handlePaTelemetryForTest(raw, 0, 0, 0, 0, 0);
-            QTest::qWait(30);
-        }
-        QCOMPARE(s->run().correctionCount(), 1);
+        finishTwentyMeters(f, s);
+        const QString sourceData = f.bank()->profileByName(source)->dataToString();
         const QString copy = expectedCopy(source);
-        QVERIFY(f.bank()->profileByName(copy)->getGainForBand(Band::Band20m) < 49.0f - 1.0f);
+        QCOMPARE(f.bank()->profileByName(copy)->getGainForBand(Band::Band20m), 49.0f);
 
         s->stop();
         pump();
@@ -377,6 +388,33 @@ private slots:
         QCOMPARE(f.bank()->activeProfileName(), source);
         QVERIFY(f.bank()->profileNames().contains(copy));
         QCOMPARE(f.bank()->profileByName(source)->dataToString(), sourceData);
+    }
+
+    // The first carrier must be small whatever the profile holds: the copy
+    // drives the radio as 10 W at 49.0 dB.
+    void firstGoKeysAtTheTenWattDrive()
+    {
+        Fixture f;
+        PaProfile source = *f.bank()->activeProfile();
+        source.setGainForBand(Band::Band20m, 45.0f);
+        source.setAdjust(Band::Band20m, 0, 9.0f);
+        QVERIFY(f.bank()->saveProfile(f.bank()->activeProfileName(), source));
+        PaProfile reference(QStringLiteral("reference"), HPSDRModel::FIRST, false);
+        reference.setGainForBand(Band::Band20m, 49.0f);
+
+        PaGainCalibrationService* s = f.service();
+        QCOMPARE(s->start({Band::Band20m}), QString());
+        s->go();
+        pump();
+        QVERIFY(f.model.isTune());
+        const TransmitModel& tx = f.model.transmitModel();
+        const HPSDRModel model = HPSDRModel::ANVELINAPRO3;
+        const double drive = tx.computeAudioVolume(*f.bank()->activeProfile(), Band::Band20m,
+                                                   tx.tunePowerForBand(Band::Band20m), model);
+        const double expected = tx.computeAudioVolume(reference, Band::Band20m, 10, model);
+        QVERIFY2(std::abs(drive - expected) < 1e-4,
+                 qPrintable(QStringLiteral("%1 against %2").arg(drive).arg(expected)));
+        s->stop();
     }
 
     void bandPlanRefusalReachesThePrompt()
@@ -390,7 +428,7 @@ private slots:
         QCOMPARE(s->start({Band::Band20m}), QString());
         s->go();
         pump();
-        QCOMPARE(s->run().state(), State::AwaitBase);
+        QCOMPARE(s->run().state(), State::AwaitSteps);
         QVERIFY(!s->run().message().isEmpty());
         QVERIFY(!f.model.isTune());
     }
@@ -443,25 +481,14 @@ private slots:
         QVERIFY(!movedWhileKeyed);
     }
 
-    // A disconnect after a correction reverts while the PA profile bank
+    // A disconnect after a finished band reverts while the PA profile bank
     // still has its radio: the next connect drives with the source profile.
-    void disconnectAfterACorrectionRevertsToTheSource()
+    void disconnectAfterAFinishedBandRevertsToTheSource()
     {
         Fixture f;
         const QString source = f.bank()->activeProfileName();
         PaGainCalibrationService* s = f.service();
-        QCOMPARE(s->start({Band::Band20m}), QString());
-        s->go();
-        pump();
-        quint16 raw = 0;
-        while (raw < 4095 && scaleFwdPowerWatts(HPSDRModel::ANVELINAPRO3, raw) < 50.0) {
-            ++raw;
-        }
-        for (int i = 0; i < 6 && s->run().correctionCount() == 0; ++i) {
-            f.model.handlePaTelemetryForTest(raw, 0, 0, 0, 0, 0);
-            QTest::qWait(30);
-        }
-        QCOMPARE(s->run().correctionCount(), 1);
+        finishTwentyMeters(f, s);
 
         f.model.disconnectFromRadio();
         QCOMPARE(s->run().state(), State::Done);

@@ -16,6 +16,23 @@
   Core needs a Core of this version. Unlike Thetis, CAT **ZZZB** works with
   the display average on or off.
 
+### PA gain calibration
+
+- **Calibration runs from low to high power.** In **File > Settings... > PA >
+  PA Gain**, the first **Go** on a band keys the 10 W to 90 W steps and the
+  second keys Max Power. It used to key Max Power first, which could give
+  well over 100 W on a band with a high PA gain. Each step now has its own
+  power limit. A band you skip or stop before full power keeps the values it
+  had, so there is no longer a base-gain-only result.
+- **Calibration stops when the power disappears.** If the forward power drops
+  out during a step, the run unkeys and stops instead of raising the drive.
+  The log lists every reading and the reason of a stop.
+- **Anvelina PRO III: the default drive-step values are 0 again.** The old
+  ones gave far too much power at low settings on most bands. A
+  **Default - ANVELINAPRO3** profile that still holds them is corrected when
+  the radio connects; bands you changed are kept. Low settings give less
+  than their watts until you run the calibration.
+
 ### Rotor
 
 - **Other programs can turn the rotor.** Tick **Let other programs on this

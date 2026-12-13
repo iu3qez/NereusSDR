@@ -31,6 +31,20 @@
 //                  gain), and the run checks SWR, over-power, open antenna
 //                  and the protection state itself.
 //                - Results go into a profile copy, never the source.
+//   2026-12-13 - Each band is swept from low to high power: the 10 W to
+//                90 W drive steps first, then Max Power after a second Go.
+//                The run moves only the base gain while the tune power stays
+//                at Max Power, carries the drive found at one step over to
+//                the next, limits the power at each step, and calculates
+//                the base gain and the adjust cells when the band is done.
+//                A band that is not finished keeps its source values.
+//                Thetis, and this run before, keyed the full power first.
+//                This replaces the order in the 2026-12-08 and 2026-12-09
+//                entries. Simo (IU3QEZ), AI-assisted via Anthropic Claude
+//                Code.
+//   2026-12-13 - The run logs its readings and the reason of a stop, and
+//                stops when the forward power disappears. Simo (IU3QEZ),
+//                AI-assisted via Anthropic Claude Code.
 // =================================================================
 
 // --- From console.cs ---
@@ -92,7 +106,10 @@
 
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <QVector>
+
+#include <array>
 
 #include "core/NereusCoreExport.h"
 #include "core/PaProfile.h"
@@ -151,22 +168,30 @@ public:
     // True when the drive for `watts` on `band` is already at full scale,
     // so a lower gain cannot raise the output.
     virtual bool driveAtFullScale(Band band, int watts) const = 0;
+
+    // For the log: the drive byte (0 .. 255) sent for `watts` on `band`, and
+    // the PA volts and amps of the latest telemetry (empty when unknown).
+    virtual int driveByte(Band band, int watts) const = 0;
+    virtual QString paReadingsText() const = 0;
 };
 
-// Calibrates PA gain band by band: base gain at the band's Max Power,
-// corrected until within tolerance, then each drive step, corrected and
-// keyed again until within tolerance (kMaxStepReadings). Every reading is
-// one TUNE key-down. The operator answers Go, Skip or Stop at
-// each prompt.
+// Calibrates PA gain band by band, from low to high power: the 10 W to 90 W
+// drive steps below the band's Max Power, then Max Power. Every reading is
+// one TUNE key-down, repeated with a corrected drive until it is within
+// tolerance. The tune power stays at Max Power and only the copy's base gain
+// moves, so the drive starts low and rises. When the last reading is in, the
+// base gain and the drive-step adjusts are calculated from the gain each
+// step needed. The operator answers Go, Skip or Stop before the drive steps
+// and before full power.
 class NEREUS_CORE_EXPORT PaGainCalibrationRun : public QObject {
     Q_OBJECT
 public:
     enum class State {
         Idle,          // never started
-        AwaitBase,     // waiting for Go at a band's base-gain prompt
-        BaseKeying,    // base-gain readings in progress
-        AwaitMatrix,   // waiting for Go at a band's drive-step prompt
-        MatrixKeying,  // drive-step readings in progress
+        AwaitSteps,    // waiting for Go at a band's drive-step prompt
+        StepsKeying,   // drive-step readings in progress
+        AwaitFull,     // waiting for Go at a band's full-power prompt
+        FullKeying,    // full-power readings in progress
         AskKeep,       // stopped; waiting for the keep-or-revert answer
         Done,          // finished; results are final
     };
@@ -174,8 +199,8 @@ public:
     enum class BandStatus {
         Pending,
         Complete,
-        BaseOnly,         // base gain done, drive steps skipped
-        HeadroomReached,  // full drive could not reach Max Power
+        OutsideTolerance,  // written, but a step ran out of readings
+        HeadroomReached,   // written, but full drive could not reach the power
         Skipped,
         Stopped,
         NotReached,
@@ -187,7 +212,6 @@ public:
         float gainBefore = 0.0f;
         float gainAfter = 0.0f;
         double fullDriveWatts = 0.0;  // 0 when not measured
-        bool baseWithinTolerance = false;
         QString stopReason;
     };
 
@@ -196,18 +220,18 @@ public:
         int capMs = 1500;      // longest key-down for one reading
         int pauseMs = 1500;    // unkeyed pause between readings
         double agreement = 0.02;  // two distinct samples within 2 %
+        double agreementWatts = 0.1;  // or within 0.1 W, for small readings
     };
 
-    // At most this many base-gain corrections per band. The first upward
-    // step is damped (kFirstUpSlope in the .cpp), so a band can take one
-    // more than an undamped step would. Thetis has no limit (it stops only
-    // after 6 tries at the gain floor, console.cs:10341 [v2.10.3.15]).
-    static constexpr int kMaxBaseCorrections = 6;
     // Drive-step watts, one per adjust cell.
     static constexpr int kDriveSteps = PaProfile::kDriveSteps;
-    // At most this many readings per drive step: the step is keyed again
-    // after each correction until it is within tolerance.
-    static constexpr int kMaxStepReadings = 3;
+    // At most this many readings per step. Thetis has no limit (it stops
+    // only after 6 tries at the gain floor, console.cs:10341 [v2.10.3.15]).
+    static constexpr int kMaxReadings = 8;
+    // The first carrier can be too small for the meter. With no forward
+    // power the drive rises this many times, by kMaxUpStepDb each (.cpp),
+    // before the run stops.
+    static constexpr int kMaxSilentRaises = 2;
 
     explicit PaGainCalibrationRun(PaGainCalibrationHost* host, QObject* parent = nullptr);
     ~PaGainCalibrationRun() override;
@@ -215,7 +239,7 @@ public:
     void setTimings(const Timings& timings) { m_timings = timings; }
 
     // Starts a run over `bands` (in order). Keys nothing: the run waits at
-    // the first band's base-gain prompt. Returns an empty string when it
+    // the first band's prompt. Returns an empty string when it
     // started, or the reason it did not.
     QString start(const QVector<Band>& bands);
     // Answers to the prompts. Each does nothing in a state it does not fit.
@@ -229,11 +253,14 @@ public:
     State state() const { return m_state; }
     bool isActive() const;
     Band currentBand() const;
-    int commandedWatts() const { return m_commandedWatts; }
+    // The power the current step aims at.
+    int targetWatts() const;
+    // The highest forward power allowed while aiming at `target`.
+    static double powerLimit(double target, double maxPower);
     double liveForwardWatts() const { return m_liveForward; }
     double liveSwr() const { return m_liveSwr; }
-    int correctionCount() const { return m_corrections; }
-    int driveStep() const { return m_step; }
+    // Readings taken so far at the current step.
+    int readingCount() const { return m_readings; }
     // The latest refusal or stop reason, empty when none.
     QString message() const { return m_message; }
     const QVector<BandResult>& results() const { return m_results; }
@@ -251,25 +278,31 @@ signals:
     void finished();
 
 private:
-    enum class Phase { Base, Matrix };
-
-    void keyReading(Phase phase, int watts);
+    void enterBand();       // at the current band's first prompt
+    void beginBand();       // first Go: saves the source values, sets the start gain
+    void keyReading();
     void poll(quint64 generation);
     void accept(double watts);
-    void afterBaseReading(double watts);
-    void afterMatrixReading(double watts);
-    void nextMatrixStep();
-    void keyStep();  // keys the current drive step again
-    void bandDone(BandStatus status);
+    void noForwardPower();
+    void updateSlope(double watts, double gain);
+    // Moves the base gain so that the next reading aims at `target`, from a
+    // reading of `watts` at the present gain. False when a lower gain cannot
+    // raise the output any more.
+    bool aimAt(double target, double watts);
+    void finishBand(double watts);
     void advanceBand();
     void stopWith(const QString& reason);
-    // A band left before its first correction gets its source base gain
-    // back (R21: bands not reached keep the source values).
-    void undoStartGain();
+    // A band left before it is finished gets its source base gain and
+    // adjusts back (R21: bands not reached keep the source values).
+    void undoBand();
+    bool atFullPower() const;
     void finishRun();
     void endKeying();
+    // For the log: the band, target and gain of the present reading, and the
+    // meter samples of its key-down.
+    QString readingText() const;
+    QString samplesText() const;
     void scheduleAfterPause(void (PaGainCalibrationRun::*next)());
-    void resumeBase();
     void setState(State s);
     BandResult& current();
 
@@ -280,33 +313,42 @@ private:
 
     QVector<BandResult> m_results;
     int m_index = -1;
-    bool m_startGainSet = false;  // the band's base gain is at the 49.0 dB start
-    bool m_bandWritten = false;   // a correction was written for this band
+    bool m_bandStarted = false;  // the copy holds sweep values for the band
+    std::array<float, kDriveSteps> m_sourceAdjust{};  // to put back
+    bool m_outsideTolerance = false;
     bool m_headroom = false;
     bool m_anyWritten = false;
 
-    Phase m_phase = Phase::Base;
+    // The band's steps in watts, rising; the last one is Max Power.
+    QVector<int> m_targets;
+    int m_target = 0;
+    // The base gain, with the tune power at Max Power, that gave each drive
+    // step its power.
+    QVector<float> m_stepGain;
+    int m_readings = 0;
+    int m_silentRaises = 0;
+    bool m_bandSawPower = false;
+    // The previous reading and the gain it was taken at (0 W: none yet), and
+    // the slope measured between the last two in dB out per dB of drive
+    // (0: not measured yet).
+    double m_lastWatts = 0.0;
+    double m_lastGain = 0.0;
+    double m_slope = 0.0;
+    // The band's strongest reading and the gain it was taken at.
+    double m_peakWatts = 0.0;
+    double m_peakGain = 0.0;
+
     bool m_keyed = false;
-    int m_commandedWatts = 0;
-    int m_corrections = 0;
-    // The band's previous base reading and the gain it was taken at, for
-    // the measured slope; 0 W when there is none yet.
-    double m_prevBaseWatts = 0.0;
-    float m_prevBaseGain = 0.0f;
-    int m_step = 0;
-    // Readings of the current drive step, and the previous one with the
-    // adjust it was taken at, for the measured slope (0 W: none yet).
-    int m_stepReadings = 0;
-    double m_prevStepWatts = 0.0;
-    double m_prevStepAdjust = 0.0;
     int m_polls = 0;
-    bool m_sawSample = false;
+    int m_samples = 0;
     quint64 m_lastSample = 0;
     bool m_sawPower = false;
     bool m_everPower = false;
     double m_prevWatts = 0.0;
+    double m_keyPeakWatts = 0.0;  // the strongest sample of this key-down
     double m_liveForward = 0.0;
     double m_liveSwr = 1.0;
+    QStringList m_sampleLog;  // this key-down's samples, for the log
     QString m_message;
 };
 
