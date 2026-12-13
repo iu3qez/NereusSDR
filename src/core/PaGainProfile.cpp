@@ -45,6 +45,10 @@
 //                calibration into a dummy load. Deliberate divergence from
 //                Thetis, which gives it the ANAN7000D row and no adjusts.
 //                Simo (IU3QEZ), AI-assisted via Anthropic Claude Code.
+//   2026-12-13 - The ANVELINAPRO3 default adjusts are gone: each came from
+//                one reading corrected at 1 dB per dB, so a low setting
+//                could give more power than a high one. The base gains stay.
+//                Simo (IU3QEZ), AI-assisted via Anthropic Claude Code.
 // =================================================================
 
 // --- From clsHardwareSpecific.cs (Thetis v2.10.3.13) ---
@@ -257,24 +261,6 @@ constexpr HfRow kAnan7000dRow = {
 constexpr HfRow kAnvelinaPro3Row = {
     46.3f, 49.0f, 49.3f, 49.0f, 48.3f,
     47.6f, 47.1f, 44.7f, 46.0f, 44.4f, 44.6f
-};
-
-// The same unit's drive-step adjusts (dB), per band 160 m .. 10 m, for the
-// 10 .. 90 W steps. A positive adjust lowers the effective gain at that
-// step (PaProfile::getGainForBand), which raises the drive: this PA gives
-// much less than a linear share of its output at low drive (+13 dB at
-// 10 W on 20 m). 6 m and every other band: 0.
-constexpr float kAnvelinaPro3Adjust[10][9] = {
-    { 4.0f,  1.5f, 0.2f, -0.5f, -0.6f, -0.6f, -0.6f, -0.3f, -0.3f},  // 160 m
-    { 9.5f,  4.8f, 2.6f,  1.6f,  0.7f,  0.2f,  0.1f,  0.0f,  0.0f},  //  80 m
-    {10.9f,  5.7f, 3.0f,  1.8f,  0.9f,  0.6f,  0.3f,  0.0f,  0.0f},  //  60 m
-    {10.1f,  5.0f, 2.3f,  0.9f,  0.3f, -0.2f, -0.3f, -0.2f, -0.2f},  //  40 m
-    {12.3f,  6.5f, 3.6f,  2.1f,  1.1f,  0.6f,  0.3f,  0.1f,  0.0f},  //  30 m
-    {13.0f,  7.1f, 4.3f,  2.6f,  1.3f,  0.8f,  0.3f, -0.1f, -0.1f},  //  20 m
-    {14.7f,  8.8f, 5.2f,  2.9f,  1.9f,  1.1f,  0.2f,  0.0f, -0.1f},  //  17 m
-    {10.5f,  4.1f, 1.2f, -0.7f, -0.9f, -0.8f, -0.6f, -0.4f, -0.1f},  //  15 m
-    { 5.4f,  3.5f, 2.5f,  1.7f,  1.2f,  0.8f,  0.6f,  0.3f,  0.1f},  //  12 m
-    { 5.0f,  3.1f, 2.2f,  1.5f,  1.1f,  0.7f,  0.4f,  0.2f,  0.1f},  //  10 m
 };
 
 // ANAN_G2E row. NereusSDR-specific divergence: Thetis gives the G2E the
@@ -507,20 +493,6 @@ float defaultPaGainsForBand(HPSDRModel model, Band band) noexcept {
 // Hermes row by delegating to defaultPaGainsForBand(HPSDRModel::FIRST, band).
 float bypassPaGainsForBand(Band band) noexcept {
     return defaultPaGainsForBand(HPSDRModel::FIRST, band);
-}
-
-// --- defaultPaAdjustForBand -------------------------------------------------
-//
-// NereusSDR-original: Thetis's factory profiles have no drive-step adjusts
-// (ResetGainDefaultsForModel zeroes them, setup.cs:24027-24046
-// [v2.10.3.13]). Only ANVELINAPRO3 has a table (kAnvelinaPro3Adjust).
-float defaultPaAdjustForBand(HPSDRModel model, Band band, int step) noexcept {
-    const int b = static_cast<int>(band);
-    if (model != HPSDRModel::ANVELINAPRO3 || step < 0 || step >= 9
-        || b < static_cast<int>(Band::Band160m) || b > static_cast<int>(Band::Band10m)) {
-        return 0.0f;
-    }
-    return kAnvelinaPro3Adjust[b][step];
 }
 
 }  // namespace NereusSDR

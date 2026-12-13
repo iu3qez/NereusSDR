@@ -203,19 +203,6 @@ private slots:
         }
         QCOMPARE(defaultPaGainsForBand(HPSDRModel::ANVELINAPRO3, Band::GEN), 100.0f);
     }
-    void anvelinapro3_default_adjusts() {
-        QCOMPARE(defaultPaAdjustForBand(HPSDRModel::ANVELINAPRO3, Band::Band20m, 0), 13.0f);
-        QCOMPARE(defaultPaAdjustForBand(HPSDRModel::ANVELINAPRO3, Band::Band20m, 8), -0.1f);
-        QCOMPARE(defaultPaAdjustForBand(HPSDRModel::ANVELINAPRO3, Band::Band160m, 0), 4.0f);
-        QCOMPARE(defaultPaAdjustForBand(HPSDRModel::ANVELINAPRO3, Band::Band10m, 8), 0.1f);
-        // 6 m, the other bands, bad steps and every other model: 0.
-        QCOMPARE(defaultPaAdjustForBand(HPSDRModel::ANVELINAPRO3, Band::Band6m, 0), 0.0f);
-        QCOMPARE(defaultPaAdjustForBand(HPSDRModel::ANVELINAPRO3, Band::GEN, 0), 0.0f);
-        QCOMPARE(defaultPaAdjustForBand(HPSDRModel::ANVELINAPRO3, Band::Band20m, 9), 0.0f);
-        QCOMPARE(defaultPaAdjustForBand(HPSDRModel::ANVELINAPRO3, Band::Band20m, -1), 0.0f);
-        QCOMPARE(defaultPaAdjustForBand(HPSDRModel::ANAN7000D, Band::Band20m, 0), 0.0f);
-        QCOMPARE(defaultPaAdjustForBand(HPSDRModel::ANAN_G2E, Band::Band20m, 0), 0.0f);
-    }
     void redpitaya_hf_byteForByte() {
         QCOMPARE(defaultPaGainsForBand(HPSDRModel::REDPITAYA,    Band::Band160m), 47.9f);
         QCOMPARE(defaultPaGainsForBand(HPSDRModel::REDPITAYA,    Band::Band80m),  50.5f);
