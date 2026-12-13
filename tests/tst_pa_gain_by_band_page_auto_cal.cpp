@@ -111,11 +111,11 @@ private slots:
     void declined_load_confirmation_does_not_start();
     void no_ticked_band_is_refused_on_the_page();
     void core_refusal_is_shown_and_the_panel_stays_idle();
-    void base_prompt_enables_go_skip_stop_and_locks_the_editor();
-    void matrix_prompt_relabels_skip();
+    void steps_prompt_enables_go_skip_stop_and_locks_the_editor();
+    void full_power_prompt_names_the_power();
     void keying_shows_the_progress_line_and_only_stop();
-    void stop_before_a_correction_finishes_without_asking();
-    void stop_after_a_correction_asks_keep_or_revert();
+    void stop_before_a_finished_band_ends_without_asking();
+    void stop_after_a_finished_band_asks_keep_or_revert();
     void revert_answer_reaches_the_core();
     void results_table_lists_each_band();
     void escape_is_the_stop_shortcut();
@@ -169,15 +169,15 @@ void TstPaGainByBandPageAutoCal::core_refusal_is_shown_and_the_panel_stays_idle(
     QVERIFY(!page.calGoButtonForTest()->isEnabled());
 }
 
-void TstPaGainByBandPageAutoCal::base_prompt_enables_go_skip_stop_and_locks_the_editor()
+void TstPaGainByBandPageAutoCal::steps_prompt_enables_go_skip_stop_and_locks_the_editor()
 {
     Bench b;
     QDoubleSpinBox* gain20 = b.page->gainSpinForTest(Band::Band20m);
     QVERIFY(gain20->isEnabled());
 
     b.startOn({Band::Band20m});
-    QCOMPARE(b.run().state(), State::AwaitBase);
-    QVERIFY(b.page->calPromptLabelForTest()->text().startsWith(QStringLiteral("20m: base gain.")));
+    QCOMPARE(b.run().state(), State::AwaitSteps);
+    QVERIFY(b.page->calPromptLabelForTest()->text().startsWith(QStringLiteral("20m: drive steps.")));
     QVERIFY(!b.page->calStartButtonForTest()->isEnabled());
     QVERIFY(b.page->calGoButtonForTest()->isEnabled());
     QVERIFY(b.page->calSkipButtonForTest()->isEnabled());
@@ -197,15 +197,16 @@ void TstPaGainByBandPageAutoCal::base_prompt_enables_go_skip_stop_and_locks_the_
     QVERIFY(b.page->calStartButtonForTest()->isEnabled());
 }
 
-void TstPaGainByBandPageAutoCal::matrix_prompt_relabels_skip()
+void TstPaGainByBandPageAutoCal::full_power_prompt_names_the_power()
 {
     Bench b;
     b.host.trueGain[int(Band::Band20m)] = 48.0;
     b.startOn({Band::Band20m});
     b.page->calGoButtonForTest()->click();
-    QVERIFY(waitState(b.run(), State::AwaitMatrix));
-    QCOMPARE(b.page->calSkipButtonForTest()->text(), QStringLiteral("Skip matrix"));
-    QVERIFY(b.page->calPromptLabelForTest()->text().contains(QStringLiteral("20m: drive steps.")));
+    QVERIFY(waitState(b.run(), State::AwaitFull));
+    QCOMPARE(b.page->calSkipButtonForTest()->text(), QStringLiteral("Skip band"));
+    QVERIFY(b.page->calPromptLabelForTest()->text().startsWith(
+        QStringLiteral("20m: full power. Press Go to key TUNE at 100 W")));
     QVERIFY(b.page->calGoButtonForTest()->isEnabled());
 }
 
@@ -218,14 +219,14 @@ void TstPaGainByBandPageAutoCal::keying_shows_the_progress_line_and_only_stop()
     b.host.frozenSample = true;
     b.startOn({Band::Band20m});
     b.page->calGoButtonForTest()->click();
-    QCOMPARE(b.run().state(), State::BaseKeying);
+    QCOMPARE(b.run().state(), State::StepsKeying);
     QVERIFY(b.host.keyed);
 
     const QString progress = b.page->calProgressLabelForTest()->text();
-    QVERIFY2(progress.startsWith(QStringLiteral("20m | base gain | commanded 100 W | forward ")),
+    QVERIFY2(progress.startsWith(QStringLiteral("20m | drive steps | target 10 W | forward ")),
              qPrintable(progress));
     QVERIFY2(progress.contains(QStringLiteral("| SWR ")), qPrintable(progress));
-    QVERIFY2(progress.endsWith(QStringLiteral("| correction 0")), qPrintable(progress));
+    QVERIFY2(progress.endsWith(QStringLiteral("| reading 1")), qPrintable(progress));
     QVERIFY(!b.page->calGoButtonForTest()->isEnabled());
     QVERIFY(!b.page->calSkipButtonForTest()->isEnabled());
     QVERIFY(b.page->calStopButtonForTest()->isEnabled());
@@ -235,7 +236,7 @@ void TstPaGainByBandPageAutoCal::keying_shows_the_progress_line_and_only_stop()
     QVERIFY(b.page->calProgressLabelForTest()->text().isEmpty());
 }
 
-void TstPaGainByBandPageAutoCal::stop_before_a_correction_finishes_without_asking()
+void TstPaGainByBandPageAutoCal::stop_before_a_finished_band_ends_without_asking()
 {
     Bench b;
     b.startOn({Band::Band20m, Band::Band17m});
@@ -247,13 +248,15 @@ void TstPaGainByBandPageAutoCal::stop_before_a_correction_finishes_without_askin
     QCOMPARE(*b.host.outcome, PaGainCalibrationHost::CopyOutcome::Delete);
 }
 
-void TstPaGainByBandPageAutoCal::stop_after_a_correction_asks_keep_or_revert()
+void TstPaGainByBandPageAutoCal::stop_after_a_finished_band_asks_keep_or_revert()
 {
     Bench b;
     b.host.trueGain[int(Band::Band20m)] = 48.0;
     b.startOn({Band::Band20m, Band::Band17m});
     b.page->calGoButtonForTest()->click();
-    QVERIFY(waitState(b.run(), State::AwaitMatrix));
+    QVERIFY(waitState(b.run(), State::AwaitFull));
+    b.page->calGoButtonForTest()->click();
+    QVERIFY(waitState(b.run(), State::AwaitSteps));
     b.page->calStopButtonForTest()->click();
     QCOMPARE(b.run().state(), State::AskKeep);
 
@@ -276,7 +279,9 @@ void TstPaGainByBandPageAutoCal::revert_answer_reaches_the_core()
     b.host.trueGain[int(Band::Band20m)] = 48.0;
     b.startOn({Band::Band20m, Band::Band17m});
     b.page->calGoButtonForTest()->click();
-    QVERIFY(waitState(b.run(), State::AwaitMatrix));
+    QVERIFY(waitState(b.run(), State::AwaitFull));
+    b.page->calGoButtonForTest()->click();
+    QVERIFY(waitState(b.run(), State::AwaitSteps));
     b.page->calStopButtonForTest()->click();
     QCOMPARE(b.run().state(), State::AskKeep);
     b.page->calRevertButtonForTest()->click();
@@ -290,9 +295,9 @@ void TstPaGainByBandPageAutoCal::results_table_lists_each_band()
     b.host.trueGain[int(Band::Band20m)] = 48.0;
     b.startOn({Band::Band20m, Band::Band17m});
     b.page->calGoButtonForTest()->click();
-    QVERIFY(waitState(b.run(), State::AwaitMatrix));
-    b.page->calSkipButtonForTest()->click();   // 20 m: base gain only
-    QVERIFY(waitState(b.run(), State::AwaitBase));
+    QVERIFY(waitState(b.run(), State::AwaitFull));
+    b.page->calGoButtonForTest()->click();
+    QVERIFY(waitState(b.run(), State::AwaitSteps));
     b.page->calSkipButtonForTest()->click();   // 17 m: skipped
     QVERIFY(waitState(b.run(), State::Done));
 
@@ -300,7 +305,7 @@ void TstPaGainByBandPageAutoCal::results_table_lists_each_band()
     QVERIFY(table->isVisibleTo(b.page.get()));
     QCOMPARE(table->rowCount(), 2);
     QCOMPARE(table->item(0, 0)->text(), QStringLiteral("20m"));
-    QCOMPARE(table->item(0, 1)->text(), QStringLiteral("Base gain only"));
+    QCOMPARE(table->item(0, 1)->text(), QStringLiteral("Complete"));
     QCOMPARE(table->item(0, 2)->text(), QStringLiteral("49.00"));
     QCOMPARE(table->item(0, 3)->text(), QString::number(double(b.host.gain[int(Band::Band20m)]), 'f', 2));
     QVERIFY(table->item(0, 3)->text() != table->item(0, 2)->text());
@@ -320,7 +325,7 @@ void TstPaGainByBandPageAutoCal::hiding_the_page_stops_a_run()
     b.page->show();
     QVERIFY(QTest::qWaitForWindowExposed(b.page.get()));
     b.startOn({Band::Band20m});
-    QCOMPARE(b.run().state(), State::AwaitBase);
+    QCOMPARE(b.run().state(), State::AwaitSteps);
     b.page->hide();
     QCOMPARE(b.run().state(), State::Done);
     QCOMPARE(b.run().message(), QStringLiteral("Stopped by the operator."));
@@ -334,7 +339,9 @@ void TstPaGainByBandPageAutoCal::hiding_the_page_leaves_the_keep_question_open()
     QVERIFY(QTest::qWaitForWindowExposed(b.page.get()));
     b.startOn({Band::Band20m, Band::Band17m});
     b.page->calGoButtonForTest()->click();
-    QVERIFY(waitState(b.run(), State::AwaitMatrix));
+    QVERIFY(waitState(b.run(), State::AwaitFull));
+    b.page->calGoButtonForTest()->click();
+    QVERIFY(waitState(b.run(), State::AwaitSteps));
     b.page->calStopButtonForTest()->click();
     QCOMPARE(b.run().state(), State::AskKeep);
 

@@ -42,6 +42,25 @@
 //                keyed again after its correction, with the same slope
 //                rule, until it is within tolerance or after 3 readings.
 //                Simo (IU3QEZ), AI-assisted via Anthropic Claude Code.
+//   2026-12-13 - Each band is swept from low to high power: the 10 W to
+//                90 W drive steps first, then Max Power after a second Go.
+//                The run moves only the base gain while the tune power stays
+//                at Max Power, carries the drive found at one step over to
+//                the next, limits the power at each step, and calculates
+//                the base gain and the adjust cells when the band is done.
+//                A band that is not finished keeps its source values.
+//                Thetis, and this run before, keyed the full power first.
+//                This replaces the order in the 2026-12-08 and 2026-12-09
+//                entries. Simo (IU3QEZ), AI-assisted via Anthropic Claude
+//                Code.
+//   2026-12-13 - The run logs its start, each reading with its meter
+//                samples, each written band and the reason of a stop. The
+//                run stops when the forward power disappears: during a
+//                key-down, or between two readings without less drive. The
+//                meter's resting value counts as no power. On the bench a
+//                dropout at 80 W on 60 m read 0.0 W and the drive was
+//                raised by 3 dB. Simo (IU3QEZ), AI-assisted via Anthropic
+//                Claude Code.
 // =================================================================
 
 // --- From console.cs ---
@@ -100,6 +119,7 @@
 // Migrated to VS2026 - 18/12/25 MW0LGE v2.10.3.12
 
 #include "core/PaGainCalibrationRun.h"
+#include "core/LogCategories.h"
 
 #include <QTimer>
 
@@ -146,7 +166,10 @@ constexpr float kMinBaseGainDb = 38.8f;
 //
 //       if (run[ndx]) SetupForm.SetBypassGain(b, 49.0f);
 //   }
-constexpr float kStartBaseGainDb = 49.0f;
+// Here 49.0 dB sets the drive of the first step, which is 10 W, not Max
+// Power. The tune power is at Max Power, so the gain is higher by the ratio
+// of the two powers (59.0 dB for 100 W).
+constexpr double kStartGainDb = 49.0;
 
 // From Thetis console.cs:10334-10335 [v2.10.3.15]: diff_dBm is rounded to
 // 3 decimals.
@@ -154,42 +177,56 @@ constexpr double kDiffDbmScale = 1000.0;
 
 // The run's own over-power stop: forward power above Max Power by 10 %.
 constexpr double kOverPowerFactor = 1.1;
+// Below full power a step is limited to its own power plus this part of Max
+// Power: 50 W at the 10 W step of a 100 W band.
+constexpr double kStepOverPowerFraction = 0.4;
 
 // Thetis writes g + diff_dBm (console.cs:10348 [v2.10.3.15]): the full
 // difference, as if the output moved 1 dB per dB of drive. A PA that moves
 // more overshoots: an Anvelina on 10 m read 20 W at 49.0 dB, then 170 W
 // after the full -6.99 dB step (1.33 dB per dB); on 12 m it moved 1.74 dB
 // per dB (27.1 W, then 123.2 W after a step divided by 1.5). This run divides each
-// step by the output's slope in dB per dB of drive: before two readings
-// exist an upward step assumes kFirstUpSlope and a downward step 1.0 (as
-// Thetis; less drive cannot over-power); after that the slope measured
-// between the last two readings, held to kMinSlope .. kMaxSlope.
+// step by the output's slope in dB per dB of drive, measured between the last
+// two readings and held to kMinSlope .. kMaxSlope. Before a slope is known an
+// upward step assumes kFirstUpSlope and a downward step 1.0 (as Thetis; less
+// drive cannot over-power). An upward step never assumes less than
+// kMinUpSlope: meter noise can make the slope look flat, and dividing by it
+// would overshoot.
 constexpr double kFirstUpSlope = 2.5;
 constexpr double kMinSlope = 0.5;
+constexpr double kMinUpSlope = 1.0;
 constexpr double kMaxSlope = 3.0;
-// A gain change below this is too small to measure a slope across.
-constexpr double kMinSlopeSpanDb = 0.05;
+// The largest drive increase between two readings.
+constexpr double kMaxUpStepDb = 3.0;
+// A slope is not measured across a smaller gain change, or from a reading
+// below kMinSlopeWatts, where the meter is too coarse.
+constexpr double kMinSlopeSpanDb = 0.2;
+constexpr double kMinSlopeWatts = 1.0;
+
+// The output must follow the drive: when the drive is kFlatDriveDb above the
+// drive of the strongest reading and the output is not kFlatRatio times that
+// reading (0.1 dB), the PA is saturated or the meter is stuck. Below half of
+// Max Power it is taken for the meter, and the run stops.
+constexpr double kFlatDriveDb = 1.0;
+constexpr double kFlatRatio = 1.023;
+constexpr double kSaturationFraction = 0.5;
+
+// Forward power at or below this is no power: with no output the bench
+// Anvelina's meter rests at 0.01 to 0.02 W.
+constexpr double kMeterRestWatts = 0.05;
+// A sample below this part of the strongest one of the same key-down, or a
+// reading below this part of the least the last reading and the gain change
+// allow (kMaxSlope dB less per dB less drive), is lost power and not a low
+// reading: the radio, its supply or the link failed. The run stops; more
+// drive would come out at full strength when the power returns.
+constexpr double kPowerLostFraction = 0.5;
+// Not judged from a strongest sample or a last reading below this.
+constexpr double kPowerLostMinWatts = 1.0;
 
 // The drive-step adjust range: PaGainByBandPage's spin boxes, which
 // RadioModel's paValueRangeRefusal also applies (-10 .. 10 dB).
 constexpr double kMinAdjustDb = -10.0;
 constexpr double kMaxAdjustDb = 10.0;
-
-// The slope, in dB of output per dB of drive, a correction is divided by:
-// measured between the previous reading and this one when both exist and
-// the drive moved, else kFirstUpSlope upward and 1.0 downward.
-double correctionSlope(bool upward, double prevWatts, double prevDriveDb, double watts,
-                       double driveDb)
-{
-    const double spanDb = driveDb - prevDriveDb;
-    if (prevWatts > 0.0 && std::abs(spanDb) >= kMinSlopeSpanDb) {
-        const double measured = (PaGainCalibrationRun::wattsToDbm(watts)
-                                 - PaGainCalibrationRun::wattsToDbm(prevWatts))
-            / spanDb;
-        return std::clamp(measured, kMinSlope, kMaxSlope);
-    }
-    return upward ? kFirstUpSlope : 1.0;
-}
 
 // The open-antenna and low-power values of SwrProtectionController's
 // PollPAPWR port: forward above 10 W with forward minus reflected below
@@ -226,11 +263,8 @@ PaGainCalibrationRun::~PaGainCalibrationRun()
     if (!isActive() || m_host == nullptr) {
         return;
     }
-    ++m_generation;
-    if (m_keyed) {
-        m_host->unkeyTune();
-        m_keyed = false;
-    }
+    endKeying();
+    undoBand();
     if (m_state != State::AskKeep) {
         m_host->restoreRadioState();
     }
@@ -271,6 +305,21 @@ double PaGainCalibrationRun::swrFrom(double forwardWatts, double reflectedWatts)
 double PaGainCalibrationRun::tolerance(double targetWatts)
 {
     return std::min(kToleranceWatts, kToleranceFraction * targetWatts);
+}
+
+double PaGainCalibrationRun::powerLimit(double target, double maxPower)
+{
+    return std::min(kOverPowerFactor * maxPower, target + kStepOverPowerFraction * maxPower);
+}
+
+int PaGainCalibrationRun::targetWatts() const
+{
+    return m_target < m_targets.size() ? m_targets[m_target] : 0;
+}
+
+bool PaGainCalibrationRun::atFullPower() const
+{
+    return m_target >= m_targets.size() - 1;
 }
 
 bool PaGainCalibrationRun::isActive() const
@@ -331,49 +380,82 @@ QString PaGainCalibrationRun::start(const QVector<Band>& bands)
     }
     ++m_generation;
     m_index = 0;
-    m_startGainSet = false;
-    m_bandWritten = false;
-    m_headroom = false;
     m_anyWritten = false;
-    m_keyed = false;
-    m_corrections = 0;
-    m_prevBaseWatts = 0.0;
-    m_step = 0;
-    m_commandedWatts = 0;
+    m_message.clear();
+    QStringList names;
+    for (Band b : bands) {
+        names.append(bandLabel(b));
+    }
+    qCInfo(lcDsp).noquote() << "PA gain calibration: start," << names.join(QStringLiteral(", "))
+                            << "- SWR limit" << m_host->swrLimit();
+    enterBand();
+    return {};
+}
+
+void PaGainCalibrationRun::enterBand()
+{
+    m_bandStarted = false;
+    m_outsideTolerance = false;
+    m_headroom = false;
+    m_targets.clear();
+    m_stepGain.clear();
+    m_target = 0;
+    m_readings = 0;
+    m_silentRaises = 0;
+    m_bandSawPower = false;
+    m_lastWatts = 0.0;
+    m_lastGain = 0.0;
+    m_slope = 0.0;
+    m_peakWatts = 0.0;
+    m_peakGain = 0.0;
     m_liveForward = 0.0;
     m_liveSwr = 1.0;
-    m_message.clear();
-    setState(State::AwaitBase);
-    return {};
+
+    const int full =
+        std::max(1, int(std::lround(m_host->maxPowerWatts(currentBand()))));
+    for (int step = 0; step < kDriveSteps && stepWatts(step) < full; ++step) {
+        m_targets.append(stepWatts(step));
+    }
+    m_targets.append(full);
+    setState(atFullPower() ? State::AwaitFull : State::AwaitSteps);
+}
+
+void PaGainCalibrationRun::beginBand()
+{
+    const Band band = currentBand();
+    for (int step = 0; step < kDriveSteps; ++step) {
+        m_sourceAdjust[size_t(step)] = m_host->adjust(band, step);
+        // The cells stay at 0 until the band is finished: at a Max Power
+        // between two steps (75 W) they would change the drive.
+        m_host->setAdjust(band, step, 0.0f);
+    }
+    m_host->setBaseGain(band, float(kStartGainDb + wattsToDbm(m_targets.last())
+                                    - wattsToDbm(m_targets.first())));
+    m_host->saveCopy();
+    m_bandStarted = true;
 }
 
 void PaGainCalibrationRun::go()
 {
-    if (m_state == State::AwaitBase) {
-        m_corrections = 0;
-        m_prevBaseWatts = 0.0;
-        m_headroom = false;
-        if (!m_startGainSet) {
-            m_host->setBaseGain(currentBand(), kStartBaseGainDb);
-            m_host->saveCopy();
-            m_startGainSet = true;
-        }
-        const int target = int(std::lround(m_host->maxPowerWatts(currentBand())));
-        keyReading(Phase::Base, target);
-    } else if (m_state == State::AwaitMatrix) {
-        nextMatrixStep();
+    if (m_state != State::AwaitSteps && m_state != State::AwaitFull) {
+        return;
     }
+    if (!m_bandStarted) {
+        beginBand();
+    }
+    keyReading();
 }
 
 void PaGainCalibrationRun::skip()
 {
-    if (m_state == State::AwaitBase) {
-        undoStartGain();
-        current().status = BandStatus::Skipped;
-        advanceBand();
-    } else if (m_state == State::AwaitMatrix) {
-        bandDone(m_headroom ? BandStatus::HeadroomReached : BandStatus::BaseOnly);
+    if (m_state != State::AwaitSteps && m_state != State::AwaitFull) {
+        return;
     }
+    undoBand();
+    current().status = BandStatus::Skipped;
+    qCInfo(lcDsp).noquote() << "PA gain calibration:" << bandLabel(currentBand()) << "skipped";
+    m_message.clear();
+    advanceBand();
 }
 
 void PaGainCalibrationRun::stop()
@@ -384,10 +466,10 @@ void PaGainCalibrationRun::stop()
 void PaGainCalibrationRun::stopFor(const QString& reason)
 {
     switch (m_state) {
-        case State::AwaitBase:
-        case State::BaseKeying:
-        case State::AwaitMatrix:
-        case State::MatrixKeying:
+        case State::AwaitSteps:
+        case State::StepsKeying:
+        case State::AwaitFull:
+        case State::FullKeying:
             stopWith(reason);
             break;
         default:
@@ -406,7 +488,7 @@ void PaGainCalibrationRun::answerKeep(bool keep)
     emit finished();
 }
 
-void PaGainCalibrationRun::keyReading(Phase phase, int watts)
+void PaGainCalibrationRun::keyReading()
 {
     m_message.clear();
     if (!m_host->radioLive()) {
@@ -426,25 +508,27 @@ void PaGainCalibrationRun::keyReading(Phase phase, int watts)
             "Stopped: the transmit slice could not be set to USB on the calibration frequency."));
         return;
     }
-    m_phase = phase;
-    m_commandedWatts = watts;
-    m_host->setTunePower(band, watts);
+    m_host->setTunePower(band, m_targets.last());
     const QString refusal = m_host->keyTune();
     if (!refusal.isEmpty()) {
         m_message = refusal;
-        setState(phase == Phase::Base ? State::AwaitBase : State::AwaitMatrix);
+        qCInfo(lcDsp).noquote() << "PA gain calibration:" << bandLabel(band)
+                                << "TUNE refused:" << refusal;
+        setState(atFullPower() ? State::AwaitFull : State::AwaitSteps);
         return;
     }
     m_keyed = true;
     m_polls = 0;
-    m_sawSample = false;
+    m_samples = 0;
     m_sawPower = false;
     m_everPower = false;
     m_prevWatts = 0.0;
     m_liveForward = 0.0;
     m_liveSwr = 1.0;
+    m_keyPeakWatts = 0.0;
+    m_sampleLog.clear();
     const quint64 generation = ++m_generation;
-    setState(phase == Phase::Base ? State::BaseKeying : State::MatrixKeying);
+    setState(atFullPower() ? State::FullKeying : State::StepsKeying);
     QTimer::singleShot(m_timings.pollMs, this, [this, generation]() { poll(generation); });
 }
 
@@ -457,6 +541,12 @@ void PaGainCalibrationRun::poll(quint64 generation)
         stopWith(QStringLiteral("Stopped: radio disconnected."));
         return;
     }
+    // Another active profile means another gain: unkey at once.
+    if (!m_host->copyIsActive()) {
+        stopWith(QStringLiteral(
+            "Stopped: the calibration profile is no longer the active PA profile."));
+        return;
+    }
     ++m_polls;
 
     if (m_host->highSwr() || m_host->protectFactor() < 1.0) {
@@ -465,18 +555,30 @@ void PaGainCalibrationRun::poll(quint64 generation)
     }
 
     const quint64 sample = m_host->telemetrySample();
-    if (!m_sawSample || sample != m_lastSample) {
-        m_sawSample = true;
+    if (m_samples == 0 || sample != m_lastSample) {
+        ++m_samples;
         m_lastSample = sample;
         const double fwd = m_host->forwardWatts();
         const double rev = m_host->reflectedWatts();
         m_liveForward = fwd;
         m_liveSwr = swrFrom(fwd, rev);
+        m_sampleLog.append(QStringLiteral("%1/%2@%3%4")
+                               .arg(fwd, 0, 'f', 2)
+                               .arg(rev, 0, 'f', 2)
+                               .arg(m_polls * m_timings.pollMs)
+                               .arg(m_host->paReadingsText()));
 
         const double maxPower = m_host->maxPowerWatts(currentBand());
         if (fwd > kOverPowerFactor * maxPower) {
             stopWith(QStringLiteral("Stopped: forward power %1 is above 1.1 x Max Power (%2).")
                          .arg(wattsText(fwd), wattsText(maxPower)));
+            return;
+        }
+        const double stepLimit = powerLimit(targetWatts(), maxPower);
+        if (fwd > stepLimit) {
+            stopWith(QStringLiteral("Stopped: forward power %1 is above the %2 limit of the %3 W step.")
+                         .arg(wattsText(fwd), wattsText(stepLimit))
+                         .arg(targetWatts()));
             return;
         }
         if (fwd > kOpenAntennaFwdMin && (fwd - rev) < kOpenAntennaDeltaMax) {
@@ -492,12 +594,21 @@ void PaGainCalibrationRun::poll(quint64 generation)
             return;
         }
 
-        if (fwd <= 0.0) {
+        if (m_keyPeakWatts >= kPowerLostMinWatts && fwd < kPowerLostFraction * m_keyPeakWatts) {
+            stopWith(QStringLiteral("Stopped: forward power dropped from %1 to %2 while keyed.")
+                         .arg(wattsText(m_keyPeakWatts), wattsText(fwd)));
+            return;
+        }
+        m_keyPeakWatts = std::max(m_keyPeakWatts, fwd);
+
+        if (fwd <= kMeterRestWatts) {
             m_sawPower = false;
         } else {
             m_everPower = true;
             if (m_sawPower
-                && std::abs(fwd - m_prevWatts) <= m_timings.agreement * std::max(fwd, m_prevWatts)) {
+                && std::abs(fwd - m_prevWatts)
+                    <= std::max(m_timings.agreement * std::max(fwd, m_prevWatts),
+                                m_timings.agreementWatts)) {
                 accept(fwd);
                 return;
             }
@@ -509,8 +620,11 @@ void PaGainCalibrationRun::poll(quint64 generation)
 
     const int maxPolls = std::max(1, m_timings.capMs / std::max(1, m_timings.pollMs));
     if (m_polls >= maxPolls) {
-        stopWith(m_everPower ? QStringLiteral("Stopped: the reading did not settle.")
-                             : QStringLiteral("Stopped: no forward power after keying."));
+        if (m_everPower) {
+            stopWith(QStringLiteral("Stopped: the reading did not settle."));
+        } else {
+            noForwardPower();
+        }
         return;
     }
     QTimer::singleShot(m_timings.pollMs, this, [this, generation]() { poll(generation); });
@@ -529,11 +643,92 @@ void PaGainCalibrationRun::accept(double watts)
 {
     endKeying();
     m_liveForward = watts;
-    if (m_phase == Phase::Base) {
-        afterBaseReading(watts);
-    } else {
-        afterMatrixReading(watts);
+    m_bandSawPower = true;
+    ++m_readings;
+
+    const float gain = m_host->baseGain(currentBand());
+    const double lastWatts = m_lastWatts;
+    // A higher gain is less drive.
+    const double lessDriveDb = std::max(0.0, double(gain) - m_lastGain);
+    const double least = lastWatts * std::pow(10.0, -kMaxSlope * lessDriveDb / 10.0);
+    updateSlope(watts, gain);
+    const double target = targetWatts();
+    const bool within = std::abs(watts - target) <= tolerance(target);
+    qCInfo(lcDsp).noquote() << "PA gain calibration:" << readingText()
+                            << "read" << wattsText(watts) << (within ? "(within tolerance)" : "")
+                            << "slope" << QString::number(m_slope, 'f', 2)
+                            << samplesText();
+    if (lastWatts >= kPowerLostMinWatts && watts < kPowerLostFraction * least) {
+        stopWith(QStringLiteral("Stopped: forward power dropped from %1 to %2 between two readings.")
+                     .arg(wattsText(lastWatts), wattsText(watts)));
+        return;
     }
+    if (watts > kFlatRatio * m_peakWatts) {
+        m_peakWatts = watts;
+        m_peakGain = gain;
+    } else if (watts < target && !within && gain <= m_peakGain - kFlatDriveDb) {
+        if (watts < kSaturationFraction * m_host->maxPowerWatts(currentBand())) {
+            stopWith(QStringLiteral("Stopped: forward power stays at %1 while the drive rises. "
+                                    "Check the power meter.")
+                         .arg(wattsText(watts)));
+            return;
+        }
+        m_headroom = true;
+        finishBand(watts);
+        return;
+    }
+    if (!within && m_readings < kMaxReadings) {
+        if (!aimAt(target, watts)) {
+            // Full drive gives less than this step: the steps above it
+            // cannot be reached either.
+            m_headroom = true;
+            finishBand(watts);
+            return;
+        }
+        emit changed();
+        scheduleAfterPause(&PaGainCalibrationRun::keyReading);
+        return;
+    }
+    if (!within) {
+        m_outsideTolerance = true;
+    }
+    if (atFullPower()) {
+        finishBand(watts);
+        return;
+    }
+
+    // The next step starts from the drive this one ended at.
+    m_stepGain.append(gain);
+    ++m_target;
+    m_readings = 0;
+    aimAt(targetWatts(), watts);
+    if (atFullPower()) {
+        setState(State::AwaitFull);
+        return;
+    }
+    emit changed();
+    scheduleAfterPause(&PaGainCalibrationRun::keyReading);
+}
+
+void PaGainCalibrationRun::noForwardPower()
+{
+    const Band band = currentBand();
+    // One sample can be older than the key-down, so zero counts only when
+    // the meter updated while keyed.
+    if (m_bandSawPower || m_samples < 2 || m_silentRaises >= kMaxSilentRaises
+        || m_host->driveAtFullScale(band, m_targets.last())) {
+        stopWith(QStringLiteral("Stopped: no forward power after keying."));
+        return;
+    }
+    endKeying();
+    ++m_silentRaises;
+    qCInfo(lcDsp).noquote() << "PA gain calibration:" << readingText()
+                            << "no forward power, drive raised" << samplesText();
+    m_host->setBaseGain(band, std::max(float(m_host->baseGain(band) - kMaxUpStepDb),
+                                       kMinBaseGainDb));
+    m_host->saveCopy();
+    emit changed();
+    scheduleAfterPause(&PaGainCalibrationRun::keyReading);
 }
 
 void PaGainCalibrationRun::scheduleAfterPause(void (PaGainCalibrationRun::*next)())
@@ -546,157 +741,97 @@ void PaGainCalibrationRun::scheduleAfterPause(void (PaGainCalibrationRun::*next)
     });
 }
 
-void PaGainCalibrationRun::resumeBase()
+void PaGainCalibrationRun::updateSlope(double watts, double gain)
 {
-    keyReading(Phase::Base, m_commandedWatts);
+    // A lower gain is more drive.
+    const double spanDb = m_lastGain - gain;
+    if (m_lastWatts >= kMinSlopeWatts && watts >= kMinSlopeWatts
+        && std::abs(spanDb) >= kMinSlopeSpanDb) {
+        m_slope = std::clamp((wattsToDbm(watts) - wattsToDbm(m_lastWatts)) / spanDb,
+                             kMinSlope, kMaxSlope);
+    }
+    m_lastWatts = watts;
+    m_lastGain = gain;
 }
 
-void PaGainCalibrationRun::afterBaseReading(double watts)
+bool PaGainCalibrationRun::aimAt(double target, double watts)
 {
     const Band band = currentBand();
-    const double target = m_host->maxPowerWatts(band);
-    BandResult& r = current();
-    r.fullDriveWatts = watts;
-
-    auto toMatrixPrompt = [this]() {
-        current().gainAfter = m_host->baseGain(currentBand());
-        m_step = 0;
-        setState(State::AwaitMatrix);
-    };
-
-    if (std::abs(watts - target) <= tolerance(target)) {
-        r.baseWithinTolerance = true;
-        toMatrixPrompt();
-        return;
-    }
-
     // From Thetis console.cs:10334-10335 [v2.10.3.15]
     //   // convert to dBm
     //   float diff_dBm = (float)Math.Round((WattsTodBm(watts) - WattsTodBm((double)target)), 3);
     const double diffDbm =
         std::round((wattsToDbm(watts) - wattsToDbm(target)) * kDiffDbmScale) / kDiffDbmScale;
     const float g = m_host->baseGain(band);
-    // A lower base gain is more drive: the drive coordinate is -gain.
-    const double slope = correctionSlope(watts < target, m_prevBaseWatts,
-                                         -double(m_prevBaseGain), watts, -double(g));
-    m_prevBaseWatts = watts;
-    m_prevBaseGain = g;
-    const float newG = std::max(float(g + diffDbm / slope), kMinBaseGainDb);
-
-    // Output below target with the drive already at full scale, or the gain
-    // already at its floor: a lower gain cannot raise the output.
-    if (watts < target
-        && (m_host->driveAtFullScale(band, m_commandedWatts) || newG >= g)) {
-        m_headroom = true;
-        toMatrixPrompt();
-        return;
+    const bool upward = watts < target;
+    double slope = m_slope;
+    if (slope <= 0.0) {
+        slope = upward ? kFirstUpSlope : 1.0;
+    } else if (upward) {
+        slope = std::max(slope, kMinUpSlope);
     }
-    if (m_corrections >= kMaxBaseCorrections) {
-        toMatrixPrompt();
-        return;
+    const double change = std::max(diffDbm / slope, -kMaxUpStepDb);
+    const float newG = std::max(float(g + change), kMinBaseGainDb);
+
+    // The drive is already at full scale, or the gain at its floor: a lower
+    // gain cannot raise the output.
+    if (upward && (m_host->driveAtFullScale(band, m_targets.last()) || newG >= g)) {
+        return false;
     }
     m_host->setBaseGain(band, newG);
     m_host->saveCopy();
-    m_anyWritten = true;
-    m_bandWritten = true;
-    ++m_corrections;
-    r.gainAfter = newG;
-    emit changed();
-    scheduleAfterPause(&PaGainCalibrationRun::resumeBase);
+    return true;
 }
 
-void PaGainCalibrationRun::afterMatrixReading(double watts)
+void PaGainCalibrationRun::finishBand(double watts)
 {
+    // The gain at the last reading becomes the base gain. A step was read
+    // with the tune power at Max Power; commanding the step's own power asks
+    // for that much less drive by itself, so the gain that gives the same
+    // drive there is lower by the ratio of the two powers. Effective gain is
+    // base gain minus the step's adjust (PaProfile::getGainForBand). Steps
+    // at or above Max Power keep 0: they run on the base gain.
     const Band band = currentBand();
-    const double target = stepWatts(m_step);
-    ++m_stepReadings;
-    auto toNextStep = [this]() {
-        ++m_step;
-        emit changed();
-        scheduleAfterPause(&PaGainCalibrationRun::nextMatrixStep);
-    };
-    if (std::abs(watts - target) <= tolerance(target)) {
-        toNextStep();
-        return;
+    const float base = m_host->baseGain(band);
+    for (int step = 0; step < m_stepGain.size(); ++step) {
+        const double ratioDb = wattsToDbm(m_targets.last()) - wattsToDbm(m_targets[step]);
+        const double needed = double(base) - (double(m_stepGain[step]) - ratioDb);
+        const double adjust = std::clamp(needed, kMinAdjustDb, kMaxAdjustDb);
+        if (adjust != needed) {
+            m_outsideTolerance = true;
+        }
+        m_host->setAdjust(band, step, float(adjust));
     }
-
-    // Effective gain is base gain minus the step's adjust, so a larger
-    // adjust is more drive, and a reading above target needs a smaller one.
-    const double adjust = m_host->adjust(band, m_step);
-    const double diffDbm = wattsToDbm(watts) - wattsToDbm(target);
-    const double slope = correctionSlope(watts < target, m_prevStepWatts, m_prevStepAdjust,
-                                         watts, adjust);
-    const double newAdjust = std::clamp(adjust - diffDbm / slope, kMinAdjustDb, kMaxAdjustDb);
-    m_prevStepWatts = watts;
-    m_prevStepAdjust = adjust;
-    if (std::abs(newAdjust - adjust) < 0.001) {
-        // At the end of the adjust range: another key-down cannot help.
-        toNextStep();
-        return;
-    }
-    m_host->setAdjust(band, m_step, float(newAdjust));
     m_host->saveCopy();
+    m_bandStarted = false;
     m_anyWritten = true;
-    // The last reading's correction is written but not keyed again.
-    if (m_stepReadings >= kMaxStepReadings) {
-        toNextStep();
-        return;
-    }
-    emit changed();
-    scheduleAfterPause(&PaGainCalibrationRun::keyStep);
-}
 
-void PaGainCalibrationRun::keyStep()
-{
-    keyReading(Phase::Matrix, stepWatts(m_step));
-}
-
-void PaGainCalibrationRun::nextMatrixStep()
-{
-    const double maxPower = m_host->maxPowerWatts(currentBand());
-    while (m_step < kDriveSteps && stepWatts(m_step) > maxPower) {
-        ++m_step;
+    BandResult& r = current();
+    r.fullDriveWatts = watts;
+    r.gainAfter = base;
+    r.status = m_headroom ? BandStatus::HeadroomReached
+        : m_outsideTolerance ? BandStatus::OutsideTolerance
+                             : BandStatus::Complete;
+    QStringList cells;
+    for (int step = 0; step < kDriveSteps; ++step) {
+        cells.append(QString::number(m_host->adjust(band, step), 'f', 1));
     }
-    if (m_step >= kDriveSteps) {
-        bandDone(m_headroom ? BandStatus::HeadroomReached : BandStatus::Complete);
-        return;
-    }
-    // The step's cell starts at 0, so its key-down runs on the base gain
-    // alone. A cell left from an earlier table could drive the PA far above
-    // the step: +11.5 dB at the 10 W step gives 141 W.
-    const Band band = currentBand();
-    if (m_host->adjust(band, m_step) != 0.0f) {
-        m_host->setAdjust(band, m_step, 0.0f);
-        m_host->saveCopy();
-        m_anyWritten = true;
-    }
-    m_stepReadings = 0;
-    m_prevStepWatts = 0.0;
-    m_prevStepAdjust = 0.0;
-    keyStep();
-}
-
-void PaGainCalibrationRun::bandDone(BandStatus status)
-{
-    current().status = status;
-    current().gainAfter = m_host->baseGain(currentBand());
+    qCInfo(lcDsp).noquote() << "PA gain calibration:" << bandLabel(band) << "written, base gain"
+                            << QString::number(base, 'f', 1) << "dB, adjusts"
+                            << cells.join(QLatin1Char(' '))
+                            << (m_headroom ? "- headroom reached" : "")
+                            << (m_outsideTolerance ? "- outside tolerance" : "");
     advanceBand();
 }
 
 void PaGainCalibrationRun::advanceBand()
 {
     ++m_index;
-    m_startGainSet = false;
-    m_bandWritten = false;
-    m_headroom = false;
-    m_corrections = 0;
-    m_prevBaseWatts = 0.0;
-    m_step = 0;
     if (m_index >= m_results.size()) {
         finishRun();
         return;
     }
-    setState(State::AwaitBase);
+    enterBand();
 }
 
 void PaGainCalibrationRun::finishRun()
@@ -710,19 +845,46 @@ void PaGainCalibrationRun::finishRun()
     emit finished();
 }
 
-void PaGainCalibrationRun::undoStartGain()
+void PaGainCalibrationRun::undoBand()
 {
-    if (m_startGainSet && !m_bandWritten && m_index >= 0 && m_index < m_results.size()) {
-        m_host->setBaseGain(currentBand(), current().gainBefore);
-        m_host->saveCopy();
+    if (!m_bandStarted) {
+        return;
     }
-    m_startGainSet = false;
+    const Band band = currentBand();
+    m_host->setBaseGain(band, current().gainBefore);
+    for (int step = 0; step < kDriveSteps; ++step) {
+        m_host->setAdjust(band, step, m_sourceAdjust[size_t(step)]);
+    }
+    m_host->saveCopy();
+    m_bandStarted = false;
+}
+
+QString PaGainCalibrationRun::readingText() const
+{
+    const Band band = currentBand();
+    return QStringLiteral("%1, target %2 W, gain %3 dB, drive %4,")
+        .arg(bandLabel(band))
+        .arg(targetWatts())
+        .arg(m_host->baseGain(band), 0, 'f', 2)
+        .arg(m_targets.isEmpty() ? 0 : m_host->driveByte(band, m_targets.last()));
+}
+
+QString PaGainCalibrationRun::samplesText() const
+{
+    return QStringLiteral("[fwd/rev W@ms PA V A: %1]").arg(m_sampleLog.join(QStringLiteral(", ")));
 }
 
 void PaGainCalibrationRun::stopWith(const QString& reason)
 {
+    // Read before unkeying: the gain goes back to the source value below.
+    qCWarning(lcDsp).noquote() << "PA gain calibration:" << readingText() << reason
+                               << (m_keyed ? "Keyed," : "Not keyed,")
+                               << "meter" << wattsText(m_host->forwardWatts()) << "forward,"
+                               << wattsText(m_host->reflectedWatts()) << "reflected, protect factor"
+                               << m_host->protectFactor() << "high SWR" << m_host->highSwr()
+                               << samplesText();
     endKeying();
-    undoStartGain();
+    undoBand();
     m_message = reason;
     if (m_index >= 0 && m_index < m_results.size()) {
         BandResult& r = current();

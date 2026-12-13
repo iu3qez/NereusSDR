@@ -21,6 +21,9 @@
 #include "core/PaGainProfile.h"
 #include "models/Band.h"
 
+#include <algorithm>
+#include <iterator>
+
 using namespace NereusSDR;
 
 class TestPaGainProfile : public QObject {
@@ -192,10 +195,10 @@ private slots:
         QCOMPARE(defaultPaGainsForBand(HPSDRModel::ANAN_G2,      Band::Band6m),   44.6f);
     }
     // ANVELINAPRO3 has its own bench row (NereusSDR divergence, 2026-12-09):
-    // one calibrated Anvelina PRO III 100 W, 160 m to 10 m; 6 m keeps the
-    // ANAN7000D row's 44.6 dB.
+    // one calibrated Anvelina PRO III 100 W, 160 m to 10 m (80 m to 30 m
+    // again on 2026-12-13); 6 m keeps the ANAN7000D row's 44.6 dB.
     void anvelinapro3_hf_benchRow() {
-        const float row[] = {46.3f, 49.0f, 49.3f, 49.0f, 48.3f, 47.6f,
+        const float row[] = {46.3f, 50.6f, 50.0f, 49.4f, 48.7f, 47.6f,
                              47.1f, 44.7f, 46.0f, 44.4f, 44.6f};
         for (int n = 0; n < 11; ++n) {
             QCOMPARE(defaultPaGainsForBand(HPSDRModel::ANVELINAPRO3, static_cast<Band>(n)),
@@ -203,18 +206,26 @@ private slots:
         }
         QCOMPARE(defaultPaGainsForBand(HPSDRModel::ANVELINAPRO3, Band::GEN), 100.0f);
     }
-    void anvelinapro3_default_adjusts() {
-        QCOMPARE(defaultPaAdjustForBand(HPSDRModel::ANVELINAPRO3, Band::Band20m, 0), 13.0f);
-        QCOMPARE(defaultPaAdjustForBand(HPSDRModel::ANVELINAPRO3, Band::Band20m, 8), -0.1f);
-        QCOMPARE(defaultPaAdjustForBand(HPSDRModel::ANVELINAPRO3, Band::Band160m, 0), 4.0f);
-        QCOMPARE(defaultPaAdjustForBand(HPSDRModel::ANVELINAPRO3, Band::Band10m, 8), 0.1f);
-        // 6 m, the other bands, bad steps and every other model: 0.
-        QCOMPARE(defaultPaAdjustForBand(HPSDRModel::ANVELINAPRO3, Band::Band6m, 0), 0.0f);
-        QCOMPARE(defaultPaAdjustForBand(HPSDRModel::ANVELINAPRO3, Band::GEN, 0), 0.0f);
-        QCOMPARE(defaultPaAdjustForBand(HPSDRModel::ANVELINAPRO3, Band::Band20m, 9), 0.0f);
-        QCOMPARE(defaultPaAdjustForBand(HPSDRModel::ANVELINAPRO3, Band::Band20m, -1), 0.0f);
-        QCOMPARE(defaultPaAdjustForBand(HPSDRModel::ANAN7000D, Band::Band20m, 0), 0.0f);
-        QCOMPARE(defaultPaAdjustForBand(HPSDRModel::ANAN_G2E, Band::Band20m, 0), 0.0f);
+    // Default drive-step adjusts: ANVELINAPRO3 on 80 m to 30 m only.
+    void defaultAdjusts_anvelinaLowBandsOnly() {
+        const float table[4][9] = {
+            {4.6f, 2.9f, 1.8f, 1.4f, 1.1f, 0.8f, 0.5f, 0.3f, 0.1f},
+            {4.5f, 2.8f, 1.9f, 1.1f, 0.8f, 0.5f, 0.4f, 0.1f, 0.1f},
+            {4.0f, 2.2f, 1.2f, 0.6f, 0.3f, -0.1f, -0.1f, -0.2f, -0.1f},
+            {4.6f, 2.6f, 1.9f, 1.3f, 0.9f, 0.4f, 0.4f, 0.2f, 0.1f}};
+        const Band calibrated[] = {Band::Band80m, Band::Band60m, Band::Band40m, Band::Band30m};
+        for (int n = 0; n < 14; ++n) {
+            const Band band = static_cast<Band>(n);
+            const auto it = std::find(std::begin(calibrated), std::end(calibrated), band);
+            for (int step = 0; step < 9; ++step) {
+                const float want = it == std::end(calibrated)
+                    ? 0.0f : table[it - std::begin(calibrated)][step];
+                QCOMPARE(defaultPaAdjustForBand(HPSDRModel::ANVELINAPRO3, band, step), want);
+                QCOMPARE(defaultPaAdjustForBand(HPSDRModel::ANAN_G2, band, step), 0.0f);
+            }
+        }
+        QCOMPARE(defaultPaAdjustForBand(HPSDRModel::ANVELINAPRO3, Band::Band80m, -1), 0.0f);
+        QCOMPARE(defaultPaAdjustForBand(HPSDRModel::ANVELINAPRO3, Band::Band80m, 9), 0.0f);
     }
     void redpitaya_hf_byteForByte() {
         QCOMPARE(defaultPaGainsForBand(HPSDRModel::REDPITAYA,    Band::Band160m), 47.9f);

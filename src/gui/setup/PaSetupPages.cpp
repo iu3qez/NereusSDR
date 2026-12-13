@@ -1759,7 +1759,7 @@ QString calStatusText(const PaGainCalibrationRun::BandResult& r)
     switch (r.status) {
         case CalStatus::Pending:         return QObject::tr("Pending");
         case CalStatus::Complete:        return QObject::tr("Complete");
-        case CalStatus::BaseOnly:        return QObject::tr("Base gain only");
+        case CalStatus::OutsideTolerance: return QObject::tr("Outside tolerance");
         case CalStatus::HeadroomReached: return QObject::tr("Headroom reached");
         case CalStatus::Skipped:         return QObject::tr("Skipped");
         case CalStatus::Stopped:         return r.stopReason;
@@ -1777,9 +1777,10 @@ void PaGainByBandPage::buildCalibrationPanel()
     auto* column = new QVBoxLayout(m_calPanel);
 
     auto* intro = new QLabel(tr(
-        "Keys TUNE on each ticked band into a dummy load: base gain at Max Power, "
-        "then each 10 W drive step, keyed again until it reads right. Results go "
-        "into a new copy of the active PA profile."), m_calPanel);
+        "Keys TUNE on each ticked band into a dummy load, from low to high power: "
+        "each 10 W drive step first, then Max Power after a second Go. Each step is "
+        "keyed again until it reads right. Results go into a new copy of the active "
+        "PA profile."), m_calPanel);
     intro->setWordWrap(true);
     column->addWidget(intro);
 
@@ -1930,8 +1931,8 @@ void PaGainByBandPage::refreshCalUi()
     const PaGainCalibrationRun* run = radio ? radio->paGainCalibrationRun() : nullptr;
     const CalState state = run ? run->state() : CalState::Idle;
     const bool active = run && run->isActive();
-    const bool prompt = state == CalState::AwaitBase || state == CalState::AwaitMatrix;
-    const bool keying = state == CalState::BaseKeying || state == CalState::MatrixKeying;
+    const bool prompt = state == CalState::AwaitSteps || state == CalState::AwaitFull;
+    const bool keying = state == CalState::StepsKeying || state == CalState::FullKeying;
     const bool askKeep = state == CalState::AskKeep;
 
     for (QCheckBox* check : m_calBandChecks) {
@@ -1942,7 +1943,6 @@ void PaGainByBandPage::refreshCalUi()
     m_calStartButton->setEnabled(radio != nullptr && !active);
     m_calGoButton->setEnabled(prompt);
     m_calSkipButton->setEnabled(prompt);
-    m_calSkipButton->setText(state == CalState::AwaitMatrix ? tr("Skip matrix") : tr("Skip band"));
     m_calStopButton->setEnabled(prompt || keying);
     m_calKeepButton->setVisible(askKeep);
     m_calRevertButton->setVisible(askKeep);
@@ -1954,16 +1954,17 @@ void PaGainByBandPage::refreshCalUi()
         case CalState::Idle:
             text = m_calMessage;
             break;
-        case CalState::AwaitBase:
-            text = tr("%1: base gain. Press Go to key TUNE at Max Power, Skip band to leave "
-                      "this band out.").arg(band);
+        case CalState::AwaitSteps:
+            text = tr("%1: drive steps. Press Go to key TUNE from 10 W up to the last step "
+                      "below Max Power, or Skip band to leave this band out.").arg(band);
             break;
-        case CalState::AwaitMatrix:
-            text = tr("%1: drive steps. Press Go to key 10 W to 90 W, one reading each, or "
-                      "Skip matrix to keep the drive steps as they are.").arg(band);
+        case CalState::AwaitFull:
+            text = tr("%1: full power. Press Go to key TUNE at %2 W, or Skip band to leave "
+                      "this band out; its PA gain values are written only after this step.")
+                       .arg(band).arg(run->targetWatts());
             break;
-        case CalState::BaseKeying:
-        case CalState::MatrixKeying:
+        case CalState::StepsKeying:
+        case CalState::FullKeying:
             text = tr("%1: keyed. Press Stop or Esc to unkey.").arg(band);
             break;
         case CalState::AskKeep:
@@ -1981,16 +1982,14 @@ void PaGainByBandPage::refreshCalUi()
     m_calPromptLabel->setText(text);
 
     if (keying && run) {
-        const QString phase = state == CalState::BaseKeying ? tr("base gain") : tr("drive steps");
-        QString progress = tr("%1 | %2 | commanded %3 W | forward %4 W | SWR %5")
-                               .arg(band, phase)
-                               .arg(run->commandedWatts())
-                               .arg(run->liveForwardWatts(), 0, 'f', 1)
-                               .arg(run->liveSwr(), 0, 'f', 2);
-        if (state == CalState::BaseKeying) {
-            progress += tr(" | correction %1").arg(run->correctionCount());
-        }
-        m_calProgressLabel->setText(progress);
+        const QString phase = state == CalState::FullKeying ? tr("full power") : tr("drive steps");
+        m_calProgressLabel->setText(
+            tr("%1 | %2 | target %3 W | forward %4 W | SWR %5 | reading %6")
+                .arg(band, phase)
+                .arg(run->targetWatts())
+                .arg(run->liveForwardWatts(), 0, 'f', 1)
+                .arg(run->liveSwr(), 0, 'f', 2)
+                .arg(run->readingCount() + 1));
     } else {
         m_calProgressLabel->clear();
     }

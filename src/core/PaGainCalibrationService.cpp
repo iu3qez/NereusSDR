@@ -345,6 +345,25 @@ public:
             m_work, band, watts, m_model->hardwareProfile().model);
         return volume >= 1.0;
     }
+    int driveByte(Band band, int watts) const override
+    {
+        // As RadioModel::pumpAudioVolume, without the SWR protect factor.
+        const double volume = m_model->transmitModel().computeAudioVolume(
+            m_work, band, watts, m_model->hardwareProfile().model);
+        return static_cast<int>(255.0 * std::clamp(volume * 1.02, 0.0, 1.0));
+    }
+    QString paReadingsText() const override
+    {
+        const RadioModel::PaReadings readings = m_model->paReadings();
+        QString text;
+        if (readings.paVolts) {
+            text += QStringLiteral(" %1V").arg(*readings.paVolts, 0, 'f', 1);
+        }
+        if (readings.paCurrentAmps) {
+            text += QStringLiteral(" %1A").arg(*readings.paCurrentAmps, 0, 'f', 1);
+        }
+        return text;
+    }
 
 private:
     bool stillKeyed() const { return m_model->isTransmitting() || m_model->isTune(); }

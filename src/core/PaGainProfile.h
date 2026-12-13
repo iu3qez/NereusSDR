@@ -24,9 +24,9 @@
 //                 free functions; no UI / no persistence / no controller
 //                 wiring (those land in Phase 2/3 of the same plan via
 //                 PaProfile + PaProfileManager + TransmitModel).
-//   2026-12-09 - defaultPaAdjustForBand (NereusSDR-original): the
-//                ANVELINAPRO3 default drive-step adjust table. Simo
-//                (IU3QEZ), AI-assisted via Anthropic Claude Code.
+//   2026-12-13 - defaultPaAdjustForBand (NereusSDR-original): the
+//                ANVELINAPRO3 default drive-step adjusts on 80 m to 30 m.
+//                Simo (IU3QEZ), AI-assisted via Anthropic Claude Code.
 // =================================================================
 
 // --- From clsHardwareSpecific.cs (Thetis v2.10.3.13) ---
@@ -157,7 +157,7 @@ float bypassPaGainsForBand(Band band) noexcept;
 /// NereusSDR-original: the factory drive-step adjust (dB) for `model` on
 /// `band` at drive step `step` (0..8, the 10..90 W cells). Thetis's factory
 /// profiles have none, so this is 0 for every model except ANVELINAPRO3,
-/// which carries one bench unit's calibrated table on 160 m to 10 m.
+/// which carries one bench unit's calibrated values on 80, 60, 40 and 30 m.
 /// PaProfile::resetGainDefaultsForModel loads it.
 float defaultPaAdjustForBand(HPSDRModel model, Band band, int step) noexcept;
 
