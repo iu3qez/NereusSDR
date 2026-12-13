@@ -690,6 +690,17 @@ QList<MirrorUpdate> StationCapabilities::toUpdates() const
     if (zeroBeatVersion > 0) {
         updates.append(intEntry("zeroBeatVersion", zeroBeatVersion));
     }
+    // Append optional offers after the capabilities pinned by existing
+    // clients. Build identity is read by name and always comes last.
+    if (hfAutoVersion > 0) {
+        updates.append(intEntry("hfAutoVersion", hfAutoVersion));
+    }
+    if (audioToolsVersion > 0) {
+        updates.append(intEntry("audioToolsVersion", audioToolsVersion));
+    }
+    if (usbBcdVersion > 0) {
+        updates.append(intEntry("usbBcdVersion", usbBcdVersion));
+    }
     if (coreBuildInfo) {
         const QByteArray json = coreBuildInfo->toJson();
         if (!json.isEmpty()) updates.append(stringEntry("coreBuildInfo", QString::fromUtf8(json)));
@@ -713,8 +724,11 @@ StationCapabilities StationCapabilities::fromUpdates(const QList<MirrorUpdate>& 
     int radioMicEntries = 0;
     int rxFilterLowPassEntries = 0;
     int radeReasonEntries = 0;
+    int hfAutoEntries = 0;
+    int audioToolsEntries = 0;
     int rxMeterStampsEntries = 0;
     int nnrLoadWarningEntries = 0;
+    int usbBcdEntries = 0;
     int displayCodecEntries = 0;
     int stationRoundtableEntries = 0;
     int bandStackEntries = 0;
@@ -765,6 +779,10 @@ StationCapabilities StationCapabilities::fromUpdates(const QList<MirrorUpdate>& 
                 caps.radeReasonVersion = version > 0 && version <= 65535
                     ? static_cast<int>(version) : 0;
             }
+        } else if (u.name == "usbBcdVersion") {
+            caps.usbBcdVersion = ++usbBcdEntries == 1 && u.ordinal == 0
+                && u.kind == MirrorWireKind::Int64 && u.value.typeId() == QMetaType::LongLong
+                && u.value.toLongLong() == 1 ? 1 : 0;
         } else if (u.name == "nnrLoadWarningVersion") {
             if (++nnrLoadWarningEntries == 1 && u.ordinal == 0
                 && u.kind == MirrorWireKind::Int64
@@ -800,6 +818,14 @@ StationCapabilities StationCapabilities::fromUpdates(const QList<MirrorUpdate>& 
                 caps.zeroBeatVersion = version > 0 && version <= 65535
                     ? static_cast<int>(version) : 0;
             }
+        } else if (u.name == "hfAutoVersion") {
+            caps.hfAutoVersion = ++hfAutoEntries == 1 && u.ordinal == 0
+                && u.kind == MirrorWireKind::Int64 && u.value.typeId() == QMetaType::LongLong
+                && u.value.toLongLong() == 1 ? 1 : 0;
+        } else if (u.name == "audioToolsVersion") {
+            caps.audioToolsVersion = ++audioToolsEntries == 1 && u.ordinal == 0
+                && u.kind == MirrorWireKind::Int64 && u.value.typeId() == QMetaType::LongLong
+                && u.value.toLongLong() == 1 ? 1 : 0;
         } else if (u.name == "rxMeterStampsVersion") {
             // RX meter stamps: one entry, an Int64 of 1 or more.
             if (++rxMeterStampsEntries == 1 && u.ordinal == 0

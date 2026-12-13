@@ -73,7 +73,7 @@ private slots:
 
     // ZZZB; moves the session's primary slice (Thetis's VFO A) and answers
     // nothing, as Thetis returns "". There is no display AVG condition
-    // (maintainer, 2026-12-07): the Core has no display AVG.
+    // (IU3QEZ, 2026-12-07; for maintainer review): the Core has no display AVG.
     void catZzzb_movesThePrimarySlice()
     {
         RadioModel model;

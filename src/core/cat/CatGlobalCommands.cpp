@@ -1243,7 +1243,8 @@ CatCommandResult CatGlobalCommands::execute(const CatRequest& request,CatSession
     //   return "";
     // and console.cs:16018-16024 [v2.10.3.15], CATZB's setter:
     //   btnZeroBeat_Click(this, EventArgs.Empty);
-    // Nereus adaptation (maintainer, 2026-12-07): no display AVG condition.
+    // Nereus adaptation (IU3QEZ, 2026-12-07; for maintainer review): no display AVG
+    // condition.
     // Display AVG is a window setting the Core does not have (ZZDA is
     // unavailable), so ZZZB zero beats the session's primary slice (Thetis's
     // VFO A) whenever it is sent. Thetis answers nothing in every case; here

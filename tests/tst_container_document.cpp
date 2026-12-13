@@ -1,5 +1,11 @@
 // no-port-check: NereusSDR-original presentation document contract tests.
 // Modification history (NereusSDR):
+//   2026-12-10 - Scale to Window (arrangement scaleToWindow) round-trips,
+//                 written only when true. J.J. Boyd (KG4VCF), AI-assisted
+//                 via Anthropic Claude Code.
+//   2026-12-03 - qrzCollapsed is written only when true, and a document
+//                 without the key loads unfolded. Brian Sutton (W4KZO),
+//                 AI-assisted via xAI Grok.
 //   2026-10-11 - Unknown keys inside screen are kept. J.J. Boyd (KG4VCF),
 //                 AI-assisted via Anthropic Claude Code.
 //   2026-10-11 - A free home's geometryPane round trips. J.J. Boyd
@@ -158,6 +164,49 @@ private slots:
         decoded = ContainerDocumentCodec::decode(QJsonDocument(root).toJson(QJsonDocument::Compact));
         QVERIFY2(decoded.ok, qPrintable(decoded.error));
         QCOMPARE(decoded.document, doc);
+    }
+    void qrzCollapsedIsWrittenOnlyWhenTrue()
+    {
+        const auto containerObject = [](const WorkspaceDocument& doc) {
+            return QJsonDocument::fromJson(ContainerDocumentCodec::encode(doc)).object()["containers"].toArray().first().toObject();
+        };
+        WorkspaceDocument doc = sample();
+        QVERIFY(!doc.containers[0].qrzCollapsed);
+        QJsonObject written = containerObject(doc);
+        QVERIFY(!written.contains("qrzCollapsed"));
+        DocumentResult decoded = ContainerDocumentCodec::decode(ContainerDocumentCodec::encode(doc));
+        QVERIFY2(decoded.ok, qPrintable(decoded.error));
+        QVERIFY(!decoded.document.containers[0].qrzCollapsed);
+        QCOMPARE(decoded.document, doc);
+
+        doc.containers[0].qrzCollapsed = true;
+        written = containerObject(doc);
+        QCOMPARE(written["qrzCollapsed"], QJsonValue(true));
+        decoded = ContainerDocumentCodec::decode(ContainerDocumentCodec::encode(doc));
+        QVERIFY2(decoded.ok, qPrintable(decoded.error));
+        QVERIFY(decoded.document.containers[0].qrzCollapsed);
+        QCOMPARE(decoded.document, doc);
+
+        // A document that carries "qrzCollapsed": false still loads, unfolded,
+        // and the key is dropped on the way back out.
+        doc.containers[0].qrzCollapsed = false;
+        QJsonObject root = QJsonDocument::fromJson(ContainerDocumentCodec::encode(doc)).object();
+        QJsonArray containers = root["containers"].toArray();
+        QJsonObject first = containers.first().toObject();
+        first["qrzCollapsed"] = false;
+        containers[0] = first;
+        root["containers"] = containers;
+        decoded = ContainerDocumentCodec::decode(QJsonDocument(root).toJson(QJsonDocument::Compact));
+        QVERIFY2(decoded.ok, qPrintable(decoded.error));
+        QVERIFY(!decoded.document.containers[0].qrzCollapsed);
+        QCOMPARE(decoded.document, doc);
+        QVERIFY(!containerObject(decoded.document).contains("qrzCollapsed"));
+
+        first["qrzCollapsed"] = QStringLiteral("yes");
+        containers[0] = first;
+        root["containers"] = containers;
+        decoded = ContainerDocumentCodec::decode(QJsonDocument(root).toJson(QJsonDocument::Compact));
+        QVERIFY(!decoded.ok);
     }
     void headerLoadsAndSavesItsThreeValues_data()
     {
@@ -748,6 +797,67 @@ private slots:
         QVERIFY2(decoded.ok, qPrintable(decoded.error));
         QCOMPARE(decoded.document, doc);
         QCOMPARE(ContainerDocumentCodec::encode(decoded.document), json);
+    }
+    // Pan container plan phase 2: the console's pan area switched off is
+    // saved with the workspace, and only while it is off.
+    void panAreaHiddenRoundTripsAndIsWrittenOnlyWhenSet()
+    {
+        WorkspaceDocument doc = sample();
+        QVERIFY(!QJsonDocument::fromJson(ContainerDocumentCodec::encode(doc)).object()["arrangement"]
+                     .toObject().contains("panAreaHidden"));
+        doc.arrangement.panAreaHidden = true;
+        QVERIFY(!doc.arrangement.isEmpty());
+        const QByteArray json = ContainerDocumentCodec::encode(doc);
+        QCOMPARE(QJsonDocument::fromJson(json).object()["arrangement"].toObject()["panAreaHidden"],
+                 QJsonValue(true));
+        const DocumentResult decoded = ContainerDocumentCodec::decode(json);
+        QVERIFY2(decoded.ok, qPrintable(decoded.error));
+        QVERIFY(decoded.document.arrangement.panAreaHidden);
+        QCOMPARE(decoded.document, doc);
+
+        QJsonObject root = QJsonDocument::fromJson(json).object();
+        root["arrangement"] = QJsonObject{{"panAreaHidden", "yes"}};
+        QVERIFY(!ContainerDocumentCodec::decode(QJsonDocument(root).toJson()).ok);
+    }
+    // The Blank Canvas background, per workspace: written only while set,
+    // and only a real colour name is accepted.
+    void canvasColorRoundTripsAndRejectsNonColours()
+    {
+        WorkspaceDocument doc = sample();
+        QVERIFY(!QJsonDocument::fromJson(ContainerDocumentCodec::encode(doc)).object()["arrangement"]
+                     .toObject().contains("canvasColor"));
+        doc.arrangement.canvasColor = QStringLiteral("#1a2b3c");
+        QVERIFY(!doc.arrangement.isEmpty());
+        const QByteArray json = ContainerDocumentCodec::encode(doc);
+        const DocumentResult decoded = ContainerDocumentCodec::decode(json);
+        QVERIFY2(decoded.ok, qPrintable(decoded.error));
+        QCOMPARE(decoded.document.arrangement.canvasColor, QStringLiteral("#1a2b3c"));
+        QCOMPARE(decoded.document, doc);
+
+        QJsonObject root = QJsonDocument::fromJson(json).object();
+        for (const QJsonValue& bad : {QJsonValue("not a colour"), QJsonValue(12), QJsonValue(true)}) {
+            root["arrangement"] = QJsonObject{{"canvasColor", bad}};
+            QVERIFY(!ContainerDocumentCodec::decode(QJsonDocument(root).toJson()).ok);
+        }
+    }
+    // Scale to Window, per workspace: written only while on, and only a
+    // boolean is accepted.
+    void scaleToWindowRoundTripsAndRejectsNonBooleans()
+    {
+        WorkspaceDocument doc = sample();
+        QVERIFY(!QJsonDocument::fromJson(ContainerDocumentCodec::encode(doc)).object()["arrangement"]
+                     .toObject().contains("scaleToWindow"));
+        doc.arrangement.scaleToWindow = true;
+        QVERIFY(!doc.arrangement.isEmpty());
+        const QByteArray json = ContainerDocumentCodec::encode(doc);
+        const DocumentResult decoded = ContainerDocumentCodec::decode(json);
+        QVERIFY2(decoded.ok, qPrintable(decoded.error));
+        QVERIFY(decoded.document.arrangement.scaleToWindow);
+        QCOMPARE(decoded.document, doc);
+
+        QJsonObject root = QJsonDocument::fromJson(json).object();
+        root["arrangement"] = QJsonObject{{"scaleToWindow", "yes"}};
+        QVERIFY(!ContainerDocumentCodec::decode(QJsonDocument(root).toJson()).ok);
     }
     void unknownEdgeIsRejected()
     {

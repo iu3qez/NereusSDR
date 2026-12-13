@@ -521,9 +521,12 @@ PaGainByBandPage::PaGainByBandPage(RadioModel* model, QWidget* parent)
     toolbar->addWidget(m_profileCombo, 1);
 
     constexpr int kLifecycleButtonWidth = 110;  // wide enough for "Reset Defaults"
+    // New, Copy and Delete are narrower, so that the five buttons fit the page
+    // in an 820 px Setup window.
+    constexpr int kShortLifecycleButtonWidth = 80;
 
     m_btnNew = new QPushButton(QStringLiteral("New"), this);
-    m_btnNew->setMinimumWidth(kLifecycleButtonWidth);
+    m_btnNew->setMinimumWidth(kShortLifecycleButtonWidth);
     m_btnNew->setProperty("nereusSetupId", "pa.gain.new");
     m_btnNew->setToolTip(QStringLiteral(
         "Create a new empty profile seeded from the connected radio's "
@@ -531,7 +534,7 @@ PaGainByBandPage::PaGainByBandPage(RadioModel* model, QWidget* parent)
     lifecycleButtons->addWidget(m_btnNew);
 
     m_btnCopy = new QPushButton(QStringLiteral("Copy"), this);
-    m_btnCopy->setMinimumWidth(kLifecycleButtonWidth);
+    m_btnCopy->setMinimumWidth(kShortLifecycleButtonWidth);
     m_btnCopy->setProperty("nereusSetupId", "pa.gain.copy");
     m_btnCopy->setToolTip(QStringLiteral(
         "Duplicate the active profile under a new name."));
@@ -546,7 +549,7 @@ PaGainByBandPage::PaGainByBandPage(RadioModel* model, QWidget* parent)
     lifecycleButtons->addWidget(m_btnCopyBands);
 
     m_btnDelete = new QPushButton(QStringLiteral("Delete"), this);
-    m_btnDelete->setMinimumWidth(kLifecycleButtonWidth);
+    m_btnDelete->setMinimumWidth(kShortLifecycleButtonWidth);
     m_btnDelete->setProperty("nereusSetupId", "pa.gain.delete");
     m_btnDelete->setToolTip(QStringLiteral(
         "Delete the active profile.  The last remaining profile cannot be "
@@ -1784,16 +1787,19 @@ void PaGainByBandPage::buildCalibrationPanel()
     intro->setWordWrap(true);
     column->addWidget(intro);
 
-    auto* bandRow = new QHBoxLayout();
+    // Two rows: the eleven bands in one row are wider than the page in an
+    // 820 px Setup window.
+    constexpr int kBandsPerRow = 6;
+    auto* bandGrid = new QGridLayout();
     for (size_t i = 0; i < kCalBands.size(); ++i) {
         auto* check = new QCheckBox(bandLabel(kCalBands[i]), m_calPanel);
         // 6 m is left out until its Max Power is known on the bench.
         check->setChecked(kCalBands[i] != Band::Band6m);
         m_calBandChecks[i] = check;
-        bandRow->addWidget(check);
+        bandGrid->addWidget(check, int(i) / kBandsPerRow, int(i) % kBandsPerRow);
     }
-    bandRow->addStretch(1);
-    column->addLayout(bandRow);
+    bandGrid->setColumnStretch(kBandsPerRow, 1);
+    column->addLayout(bandGrid);
 
     auto* buttonRow = new QHBoxLayout();
     m_calStartButton = new QPushButton(tr("Start"), m_calPanel);

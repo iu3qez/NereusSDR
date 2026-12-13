@@ -265,7 +265,7 @@ public:
         // receive (RadioModel m_tuneOffSettleMs); setTune(true) before then
         // would not start a new key-down.
         if (m_model->isTune()) {
-            return QStringLiteral("The previous TUNE has not ended yet. Press Go again.");
+            return QStringLiteral("The previous TUNE has not ended. Press Go again.");
         }
         // A band-plan or interlock refusal inside the MOX walk arrives as
         // MoxController::moxRefused, not tuneRefused (RadioModel::setTune).

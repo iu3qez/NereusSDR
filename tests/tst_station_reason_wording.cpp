@@ -81,6 +81,10 @@
 // 2026-11-16: A recording's name refused as a Windows reserved name
 // inserts the name typed (stem). J.J. Boyd (KG4VCF), AI-assisted via
 // Anthropic Claude Code.
+// 2026-12-07: DIY voltage and current calibration (PR 840): RadioModel's
+// diySensorsUnavailableReason is placed on the app side, the window's own
+// reason its Calibration tab's DIY group is disabled. J.J. Boyd (KG4VCF),
+// AI-assisted via Anthropic Claude Code.
 //
 // 2026-11-16: Recording plan Task 21: the recorder's size refusal in
 // RecordingsFacade::applySettingsChange.
@@ -2166,6 +2170,9 @@ const QList<ReasonSource>& reasonSources()
           // refusals, constants of this file checked in
           // notchConstantsArePlain below.
           QStringLiteral("text"), QStringLiteral("result.reason"),
+          // onBandButtonClicked forwards the shared-stream refusal. The
+          // retuneRefusalFor entry above checks its text and allocator reason.
+          QStringLiteral("retuneRefusalFor(slice, targetHz)"),
           // R-R3-49 / R-IOS-18: paProfileActionForStation's name check, its
           // literals in that function.
           QStringLiteral("nameRefusal(name)"),
@@ -2328,6 +2335,13 @@ const QList<AppSideReason>& appSideReasons()
         // Setup page only; never sent to an app.
         {"src/core/hotkeys/HotKeyDeviceBindings.cpp", "turnRefusal",
          "a knob binding's refusal, shown on the local Knobs Setup page only"},
+        // PA gain calibration: it runs only from the radio's own window (a
+        // Remote model is refused first), so its refusals show on that
+        // window's PA Gain page and are never sent to an app.
+        {"src/core/PaGainCalibrationService.cpp", "radioRefusal",
+         "the PA gain calibration's refusal, shown on the local PA Gain page only"},
+        {"src/core/PaGainCalibrationService.cpp", "availabilityRefusal",
+         "the PA gain calibration's refusal, shown on the local PA Gain page only"},
         {"src/core/session/RemoteTransmitClient.h", "micSourceReason",
          "this window's pending/refused source getter; Core sentences scanned at their source"},
         {"src/models/RadioModel.cpp", "micSourceChangeReason",
@@ -2414,6 +2428,11 @@ const QList<AppSideReason>& appSideReasons()
         // radio without the switch, the window's own words.
         {"src/models/RadioModel.cpp", "hfPaSwitchUnavailableReason",
          "a window's own reason Disable HF PA is disabled on this radio"},
+        // DIY voltage and current calibration (PR 840): why the DIY group
+        // on this window's own Calibration tab is disabled; no verb sends
+        // it.
+        {"src/models/RadioModel.cpp", "diySensorsUnavailableReason",
+         "a window's own reason its DIY voltage and current sensors are disabled"},
         {"src/core/session/IStationLink.h", "stationCatUnavailableReason",
          "a remote window's own reason when its Core cannot take the request"},
         {"src/core/cat/CatControl.cpp", "unavailableReason",

@@ -926,7 +926,8 @@ void GeneralOptionsPage::buildOptionsGroup()
     // (chkZeroBeatRIT, text "Zero Beat -  RIT" with two spaces, verbatim),
     // unchecked by default (console.cs:12165 [v2.10.3.15], zero_beat_rit =
     // false). Thetis has it in a "Miscellaneous" group; here in Options
-    // (maintainer, 2026-12-07). The Core's ZeroBeatService reads the key, a
+    // (IU3QEZ, 2026-12-07; for maintainer review). The Core's ZeroBeatService
+    // reads the key, a
     // Station setting, so a remote window shows and changes the Core's.
     m_chkZeroBeatRIT = new QCheckBox(tr("Zero Beat -  RIT"), group);
     m_chkZeroBeatRIT->setObjectName(QStringLiteral("chkZeroBeatRIT"));

@@ -12,6 +12,10 @@ MainPowerMeter::MainPowerMeter(AmplifierModel* amplifier, RfKitModel* rfKit,
                              RadioStatus* radio, QObject* parent)
     : QObject(parent), m_amplifier(amplifier), m_rfKit(rfKit), m_radio(radio)
 {
+    // Attaching to populated models does not establish when they changed.
+    m_radioChange.watts = m_radio->forwardPowerWatts();
+    m_pgxlChange.watts = m_amplifier->forwardPowerW();
+    m_rfKitChange.watts = m_rfKit->forwardPowerW();
     connect(m_amplifier, &AmplifierModel::statusChanged, this, &MainPowerMeter::refresh);
     connect(m_rfKit, &RfKitModel::statusChanged, this, &MainPowerMeter::refresh);
     connect(m_radio, &RadioStatus::powerChanged, this, &MainPowerMeter::refresh);
@@ -25,6 +29,54 @@ void MainPowerMeter::setHardwareModel(HPSDRModel model)
     }
     m_hardwareModel = model;
     refresh();
+}
+
+QString MainPowerMeter::sourceDescription(bool transmitting, Reading reading) const
+{
+    const bool radio = reading == Reading::Reflected || reading == Reading::Drive
+        || m_source == Source::Radio;
+    const bool pgxl = m_source == Source::PowerGenius;
+    const QString name = radio ? tr("Radio") : pgxl ? tr("Power Genius") : tr("RF-Kit");
+    if (!transmitting) { return tr("%1 · idle").arg(name); }
+
+    const bool swr = reading == Reading::Swr;
+    const QElapsedTimer& sample = radio ? m_radio->powerSample()
+        : pgxl ? (swr ? m_amplifier->swrSample() : m_amplifier->forwardSample())
+               : (swr ? m_rfKit->swrSample() : m_rfKit->forwardSample());
+    if (sample.isValid()) {
+        return tr("%1 · sample received %2 s ago").arg(name).arg(sample.elapsed() / 1000);
+    }
+    const ForwardChange& change = radio ? m_radioChange : pgxl ? m_pgxlChange : m_rfKitChange;
+    if ((reading == Reading::Forward || reading == Reading::Drive) && change.stamp.isValid()) {
+        return tr("%1 · sample age unknown · last power change %2 s ago")
+            .arg(name).arg(change.stamp.elapsed() / 1000);
+    }
+    return tr("%1 · sample age unknown").arg(name);
+}
+
+void MainPowerMeter::setWaveNodeReport(QObject* panel, const QString& report)
+{
+    if (!panel) { return; }
+    if (!m_waveReports.contains(panel)) {
+        connect(panel, &QObject::destroyed, this, [this, panel] { m_waveReports.remove(panel); });
+    }
+    auto& entry = m_waveReports[panel];
+    entry.text = report;
+    entry.stamp.start();
+}
+
+QString MainPowerMeter::waveNodeReport() const
+{
+    // No timer or station read here. A hidden panel stops publishing, so
+    // drop its last report after two of the panel's 200 ms refresh periods.
+    constexpr int kExpiryMs = 400;
+    QStringList lines;
+    for (const auto& entry : m_waveReports) {
+        if (entry.stamp.elapsed() < kExpiryMs && !entry.text.isEmpty() && !lines.contains(entry.text)) {
+            lines.append(entry.text);
+        }
+    }
+    return lines.join(QLatin1Char('\n'));
 }
 
 void MainPowerMeter::refresh()
@@ -62,6 +114,9 @@ void MainPowerMeter::refresh()
     m_driveW = drive;
     m_visualLimitW = limit;
     m_scaleTopW = top;
+    m_radioChange.update(drive);
+    m_pgxlChange.update(m_amplifier->forwardPowerW());
+    m_rfKitChange.update(m_rfKit->forwardPowerW());
     if (sourceDiffers) {
         emit sourceChanged();
     }
