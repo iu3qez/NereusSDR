@@ -11,6 +11,10 @@
 //
 // =================================================================
 // Modification history (NereusSDR):
+//   2026-12-23 - A filter display's receive window is centred on the slice's
+//                filter offset 0 (R-CW-24), so a CW signal is drawn inside
+//                its passband. Simo (IU3QEZ), AI-assisted via Anthropic
+//                Claude Code.
 //   2026-12-16 - Separate dial scale and PA rating. J.J. Boyd with OpenAI Codex.
 //   2026-12-16 - Integrate Roundtable chat, zoom and unread alerts with Live Desk.
 //                J.J. Boyd (KG4VCF), assisted by OpenAI Codex.
@@ -11168,7 +11172,10 @@ void MainWindow::dispatchFftFrameToPans(int streamIndex,
                     && m_radioModel->txBoundSlice() == slice)) {
                 continue;
             }
-            const double centreHz = slice->frequency();
+            // R-CW-24: around filter offset 0, as Thetis's window is around
+            // the shifted rx_freq (console.cs:31826-31838 [v2.10.3.15]); the
+            // dial in every mode but CWU and CWL.
+            const double centreHz = slice->passbandOriginHz();
             const double sourceHz = m_radioModel->streamCentreHz(streamIndex);
             const double rateHz = m_radioModel->streamSampleRateHz(streamIndex);
             if (!m_radioModel->streamActive(streamIndex) || !std::isfinite(sourceHz)
@@ -18942,8 +18949,11 @@ void MainWindow::presentMiniFrame(int sliceId, const QVector<float>& traceDbm,
         }
     }
     if (producer.items.isEmpty()) { return; }
-    const double rxCentre = slice->frequency();
-    const double txCentre = transmit ? double(m_radioModel->txFrequencyForSlice(slice)) : rxCentre;
+    // R-CW-24: the RX filter's offset 0, which the receive frame is centred
+    // on. The TX side has no receive shift and stays on the dial.
+    const double rxCentre = slice->passbandOriginHz();
+    const double txCentre = transmit ? double(m_radioModel->txFrequencyForSlice(slice))
+                                     : slice->frequency();
     const auto& tx = m_radioModel->transmitModel();
     QVector<double> notches;
     if (NotchModel* model = m_radioModel->notchModel()) {
@@ -18990,7 +19000,7 @@ void MainWindow::presentMiniFrame(int sliceId, const QVector<float>& traceDbm,
     FilterDisplayItem::SliceFilterState state;
     state.sliceIndex = sliceId;
     state.mode = slice->dspMode();
-    state.vfoHz = rxCentre;
+    state.vfoHz = transmit ? slice->frequency() : rxCentre;
     state.rxLowHz = slice->filterLow();
     state.rxHighHz = slice->filterHigh();
     state.txLowHz = tx.filterLow();
