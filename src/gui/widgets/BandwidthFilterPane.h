@@ -85,6 +85,7 @@
 
 // Modification history (NereusSDR):
 //   2026-12-23 - setPassbandOffset(): the CW receive shift (R-CW-24).
+//                 NEREUS_GUI_EXPORT: a test takes this class's signals.
 //                 Simo (IU3QEZ), AI-assisted via Anthropic Claude
 //                 Code.
 //   2026-10-12 - Track the approved workspace text minimum in paint caches.
@@ -105,6 +106,7 @@
 
 // NereusSDR: NEREUS_METER_GPU (and <QRhiWidget>, <rhi/qrhi.h> with it).
 #include "gui/meters/MeterWidget.h"
+#include "gui/NereusGuiExport.h"
 #include "gui/widgets/BandwidthTraceGeometry.h"
 
 #include <QColor>
@@ -124,7 +126,7 @@
 namespace NereusSDR {
 
 // From Longpath src/gui/widgets/BandwidthFilterPane.h:61 [@551576e3]
-class BandwidthFilterPane : public QWidget
+class NEREUS_GUI_EXPORT BandwidthFilterPane : public QWidget
 {
     Q_OBJECT
 
