@@ -34,6 +34,10 @@
 //
 // =================================================================
 // Modification history (NereusSDR):
+//   2026-12-23 - The filter pane draws a CW passband around the dial
+//                 (R-CW-24), following the mode and the CW pitch.
+//                 Simo (IU3QEZ), AI-assisted via Anthropic Claude
+//                 Code.
 //   2026-12-12 - Passband properties and signed frequency editor.
 //                 J.J. Boyd (KG4VCF), AI-assisted via OpenAI Codex.
 //   2026-10-26 - Final review fix wave (I9): a new frequency instrument
@@ -866,8 +870,16 @@ void registerAll(ContainerContentRegistry& registry, const Sources& sources)
                 if (!slice) { return; }
                 guard->setAccent(QColor::fromRgb(ControlRanges::sliceColour(slice->sliceIndex())));
                 guard->setVfoFrequency(slice->frequency());
+                guard->setPassbandOffset(qRound(slice->cwShiftHz()));  // R-CW-24
                 guard->setFilter(slice->filterLow(), slice->filterHigh());
                 if (!follower) { return; }
+                const auto followShift = [guard, slicePtr]() {
+                    if (guard && *slicePtr) { guard->setPassbandOffset(qRound((*slicePtr)->cwShiftHz())); }
+                };
+                follower->track(QObject::connect(slice, &SliceModel::dspModeChanged, guard, followShift));
+                if (radio) {
+                    follower->track(QObject::connect(radio, &RadioModel::cwPitchChanged, guard, followShift));
+                }
                 follower->track(QObject::connect(slice, &SliceModel::frequencyChanged, guard, [guard](double hz) {
                     if (guard) { guard->setVfoFrequency(hz); }
                 }));
