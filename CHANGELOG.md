@@ -151,6 +151,10 @@ The mobile app updates separately from the desktop and Core.
 - **Switch break-in and QSK, and set the CW speed**, from a key, a MIDI
   controller or a deck. New actions also cover the peak filter, RIT, XIT, the
   filter's width, shift and edges, and CWL and CWU. None has a default key.
+- **More actions for controllers**: each band and mode, NR1 to NR4, NB1, NB2,
+  SNB, AGC, squelch, binaural, balance, CTUN and 100 kHz steps.
+- **Search the action lists** on the MIDI, Knobs and front panel pages: open a
+  list and type part of a name.
 - **CAT** answers `ZZAA`, `ZZAB` and `ZZAY` (peak filter gain, bandwidth and
   type) and `ZZCM` (the radio's sidetone).
 
