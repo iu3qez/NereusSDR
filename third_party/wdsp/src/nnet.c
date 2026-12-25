@@ -20,9 +20,18 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 
 The author can be reached by email at
 
-warren@wpratt.com
+warren@pratt.one
 
 */
+
+// Modification history (NereusSDR):
+//   2026-12-22 - J.J. Boyd (KG4VCF), with OpenAI Codex assistance.
+//   Pack recurrent and decoder weights at model load for Linux ARM64.
+//   2026-12-21 - J.J. Boyd (KG4VCF), with OpenAI Codex assistance.
+//   Specialize five-tap NNR convolutions on Linux ARM64. Retain TAPR
+//   accumulation order and the general path for other geometries.
+//   2026-12-20 - J.J. Boyd (KG4VCF), with OpenAI Codex assistance.
+//   Integrated with TAPR WDSP 2.2.0 [@92e842f]. See WDSP-PROVENANCE.md.
 
 // NereusSDR modifications (2026-09-30 notice, J.J. Boyd KG4VCF, with Anthropic
 // Claude Code; changes made between 2026-09-22 and 2026-09-30 against the
@@ -39,6 +48,11 @@ warren@wpratt.com
 #include "nnet.h"
 #include "nnio.h"
 
+#if defined(NEREUS_NNR_ARM64_CONV)
+#include <arm_neon.h>
+#include <stdint.h>
+#endif
+
 #define NNET_NSTAGE		10
 #define NNET_KT			2
 #define NNET_KF			5
@@ -52,6 +66,7 @@ warren@wpratt.com
 #define COND_TINY		1.0e-20
 
 #define NNET_TAU_DEFAULT	2.0
+
 #define NNET_FRAME_RATE		62.5
 
 static char nnet_model_path[NNET_NSLOTS][512] =
@@ -66,8 +81,19 @@ static char nnet_model_path[NNET_NSLOTS][512] =
 #if NNET_NSLOTS > 3
 	"wdsp_nnr_3.bin",
 #endif
+#if NNET_NSLOTS > 4						// slots 4 to 7 (nnet.h)
+	"wdsp_nnr_4.bin",
+#endif
+#if NNET_NSLOTS > 5
+	"wdsp_nnr_5.bin",
+#endif
+#if NNET_NSLOTS > 6
+	"wdsp_nnr_6.bin",
+#endif
+#if NNET_NSLOTS > 7
+	"wdsp_nnr_7.bin",
+#endif
 };
-
 
 extern const unsigned char nnr_model_0_data[];
 extern const unsigned int  nnr_model_0_size;
@@ -83,8 +109,9 @@ extern const unsigned int  nnr_model_2_size;
 extern const unsigned char nnr_model_3_data[];
 extern const unsigned int  nnr_model_3_size;
 #endif
-#if NNET_NSLOTS > 4
-#error "add the extern declarations and table entries for slots 4 and up"
+static const unsigned int nnr_model_none_size = 0;
+#if NNET_NSLOTS > 8
+#error "add the model paths and the built-in table's entries for slots 8 and up"
 #endif
 
 static const struct
@@ -103,6 +130,18 @@ static const struct
 #if NNET_NSLOTS > 3
 	{ nnr_model_3_data, &nnr_model_3_size },
 #endif
+#if NNET_NSLOTS > 4						// slots 4 to 7:  nothing built in
+	{ 0, &nnr_model_none_size },
+#endif
+#if NNET_NSLOTS > 5
+	{ 0, &nnr_model_none_size },
+#endif
+#if NNET_NSLOTS > 6
+	{ 0, &nnr_model_none_size },
+#endif
+#if NNET_NSLOTS > 7
+	{ 0, &nnr_model_none_size },
+#endif
 };
 
 
@@ -117,7 +156,9 @@ typedef struct _gru
 	double* h;
 	double* gi;
 	double* gh;
-} gru;				/* GRU is typedef'd in nnet.h */
+} gru;
+
+static void flush_cond (COND c);
 
 static double gru_sigmoid (double x)
 {
@@ -129,7 +170,7 @@ static double gru_sigmoid (double x)
 	}
 }
 
-GRU create_gru
+static GRU create_gru
 	(
 	int nin,
 	int nhidden,
@@ -152,7 +193,7 @@ GRU create_gru
 	return g;
 }
 
-void destroy_gru (GRU g)
+static void destroy_gru (GRU g)
 {
 	_aligned_free (g->gh);
 	_aligned_free (g->gi);
@@ -160,47 +201,81 @@ void destroy_gru (GRU g)
 	_aligned_free (g);
 }
 
-void flush_gru (GRU g)
+static void flush_gru (GRU g)
 {
 	memset (g->h, 0, g->nhidden * sizeof (double));
 }
 
-const double* run_gru_dbg
-	(
-	GRU g,
-	const double* x,
-	double* rout,
-	double* zout,
-	double* nout
-	)
+// Packed copies belong to the DPRNN layer. All time bins use the same
+// weights, but each bin retains its own recurrent state.
+typedef struct _packed_gru
 {
-	int i, j;
-	const int I = g->nin;
+	double* input;
+	double* hidden;
+} packed_gru;
+
+#if defined(NEREUS_NNR_ARM64_CONV)
+// Interleave independent outputs so the inner loop can vectorize without
+// reducing across inputs. Each accumulator visits columns in TAPR order.
+enum { kProjectionRows = 16 };
+
+static double* pack_projection (const double* w, int nin, int nout)
+{
+	if (nin <= 0 || nout <= 0 || nout % kProjectionRows != 0
+		|| (size_t)nout > SIZE_MAX / sizeof (double) / nin)
+	{
+		return NULL;
+	}
+	double* packed = malloc ((size_t)nin * nout * sizeof (double));
+	if (!packed) { return NULL; }
+	double* dst = packed;
+	for (int i = 0; i < nout; i += kProjectionRows)
+	{
+		for (int j = 0; j < nin; j++)
+		{
+			for (int k = 0; k < kProjectionRows; k++)
+			{
+				*dst++ = w[(size_t)(i + k) * nin + j];
+			}
+		}
+	}
+	return packed;
+}
+
+// A second independent bin, when supplied, shares each weight load.
+static inline void project_bins (double* restrict y, double* restrict y2,
+	const double* w, const double* bias, const double* x, const double* x2,
+	int nin, int nout)
+{
+	for (int i = 0; i < nout; i += kProjectionRows)
+	{
+		double a[kProjectionRows], b[kProjectionRows];
+		memcpy (a, bias + i, sizeof a);
+		if (y2) { memcpy (b, bias + i, sizeof b); }
+		for (int j = 0; j < nin; j++)
+		{
+			for (int k = 0; k < kProjectionRows; k++)
+			{
+				a[k] += w[k] * x[j];
+				if (y2) { b[k] += w[k] * x2[j]; }
+			}
+			w += kProjectionRows;
+		}
+		memcpy (y + i, a, sizeof a);
+		if (y2) { memcpy (y2 + i, b, sizeof b); }
+	}
+}
+#endif
+
+static const double* finish_gru (GRU g, double* rout, double* zout, double* nout)
+{
+	int i;
 	const int H = g->nhidden;
 	const int H2 = 2 * H;
-	const int H3 = 3 * H;
-	const double* W = g->w_ih;
-	const double* U = g->w_hh;
 	double* gi = g->gi;
 	double* gh = g->gh;
 	double* h = g->h;
-	double acc, r, z, n;
-
-	for (i = 0; i < H3; i++)
-	{
-		const double* row = W + (size_t)i * I;
-		acc = g->b_ih[i];
-		for (j = 0; j < I; j++) acc += row[j] * x[j];
-		gi[i] = acc;
-	}
-
-	for (i = 0; i < H3; i++)
-	{
-		const double* row = U + (size_t)i * H;
-		acc = g->b_hh[i];
-		for (j = 0; j < H; j++) acc += row[j] * h[j];
-		gh[i] = acc;
-	}
+	double r, z, n;
 
 	for (i = 0; i < H; i++)
 	{
@@ -218,8 +293,58 @@ const double* run_gru_dbg
 	return h;
 }
 
-const double* run_gru (GRU g, const double* x)
+static const double* run_gru_dbg
+	(
+	GRU g,
+	const double* x,
+	double* rout,
+	double* zout,
+	double* nout
+	)
 {
+	int i, j;
+	const int I = g->nin;
+	const int H = g->nhidden;
+	const int H3 = 3 * H;
+	const double* W = g->w_ih;
+	const double* U = g->w_hh;
+	double* gi = g->gi;
+	double* gh = g->gh;
+	double* h = g->h;
+	double acc;
+
+	for (i = 0; i < H3; i++)
+	{
+		const double* row = W + (size_t)i * I;
+		acc = g->b_ih[i];
+		for (j = 0; j < I; j++) acc += row[j] * x[j];
+		gi[i] = acc;
+	}
+
+	for (i = 0; i < H3; i++)
+	{
+		const double* row = U + (size_t)i * H;
+		acc = g->b_hh[i];
+		for (j = 0; j < H; j++) acc += row[j] * h[j];
+		gh[i] = acc;
+	}
+
+	return finish_gru (g, rout, zout, nout);
+}
+
+static const double* run_gru (GRU g, const double* x, const packed_gru* p)
+{
+#if defined(NEREUS_NNR_ARM64_CONV)
+	if (p->input && p->hidden)
+	{
+		const int H = g->nhidden;
+		project_bins (g->gi, NULL, p->input, g->b_ih, x, NULL, g->nin, 3 * H);
+		project_bins (g->gh, NULL, p->hidden, g->b_hh, g->h, NULL, H, 3 * H);
+		return finish_gru (g, 0, 0, 0);
+	}
+#else
+	(void)p;
+#endif
 	return run_gru_dbg (g, x, 0, 0, 0);
 }
 
@@ -249,9 +374,9 @@ typedef struct _conv2d
 	double* ring;
 	int head;
 	double* y;
-} conv2d;				/* CONV2D is typedef'd in nnet.h */
+} conv2d;
 
-CONV2D create_conv2d
+static CONV2D create_conv2d
 	(
 	int cin,
 	int cout,
@@ -288,7 +413,7 @@ CONV2D create_conv2d
 	return c;
 }
 
-void destroy_conv2d (CONV2D c)
+static void destroy_conv2d (CONV2D c)
 {
 	if (c == 0) return;
 	_aligned_free (c->y);
@@ -296,13 +421,19 @@ void destroy_conv2d (CONV2D c)
 	_aligned_free (c);
 }
 
-void flush_conv2d (CONV2D c)
+static void flush_conv2d (CONV2D c)
 {
 	memset (c->ring, 0, (size_t)c->kt * c->cin * c->slotw * sizeof (double));
 	c->head = 0;
 }
 
-const double* run_conv2d (CONV2D c, const double* x)
+#if defined(NEREUS_NNR_ARM64_CONV)
+// Geometry specialized below, independent of any future change to the
+// network defaults. From TAPR nnet.c:36-38,1240,1280 [@92e842f].
+enum { kConvTaps = 5, kConvStride = 2, kConvPadding = 2 };
+#endif
+
+static const double* run_conv2d (CONV2D c, const double* x)
 {
 	const int Cin = c->cin, Cout = c->cout;
 	const int Fin = c->fin, Fout = c->fout;
@@ -332,6 +463,23 @@ const double* run_conv2d (CONV2D c, const double* x)
 			{
 				const double* wk = wco + ((size_t)ci * kt + i) * kf;
 				const double* xr = c->ring + ((size_t)s * Cin + ci) * W;
+#if defined(NEREUS_NNR_ARM64_CONV)
+				// TAPR nnet.c:353-358,1232-1240 [@92e842f]. Fixed loop bounds
+				// let the compiler vectorize across independent frequency bins.
+				if (kf == kConvTaps && sf == kConvStride)
+				{
+					for (f = 0; f < Fout; f++)
+					{
+						acc = 0.0;
+						for (j = 0; j < kConvTaps; j++)
+						{
+							acc += wk[j] * xr[kConvStride * f + j];
+						}
+						yco[f] += acc;
+					}
+					continue;
+				}
+#endif
 				for (f = 0; f < Fout; f++)
 				{
 					const double* xp = xr + (size_t)f * sf;
@@ -345,7 +493,7 @@ const double* run_conv2d (CONV2D c, const double* x)
 	return c->y;
 }
 
-int getFout_conv2d (CONV2D c)
+static int getFout_conv2d (CONV2D c)
 {
 	return c->fout;
 }
@@ -355,7 +503,7 @@ int getCout_conv2d (CONV2D c)
 	return c->cout;
 }
 
-void run_prelu (double* x, const double* slope, int nch, int nfreq)
+static void run_prelu (double* x, const double* slope, int nch, int nfreq)
 {
 	int k, f;
 	for (k = 0; k < nch; k++)
@@ -389,9 +537,48 @@ typedef struct _convt2d
 	double* ring;
 	int head;
 	double* y;
-} convt2d;				/* CONVT2D is typedef'd in nnet.h */
+#if defined(NEREUS_NNR_ARM64_CONV)
+	double* packed;
+#endif
+} convt2d;
 
-CONVT2D create_convt2d
+#if defined(NEREUS_NNR_ARM64_CONV)
+// Each tile accumulates 16 input channels into 16 even/odd output pairs.
+// Match weight layout to that traversal once, outside the audio loop.
+enum { kDecoderChannels = 16, kDecoderBins = 16, kDecoderVectors = kDecoderBins / 2 };
+
+static double* pack_decoder (CONVT2D c)
+{
+	if (c->kf != kConvTaps || c->stride_f != kConvStride || c->pad_f != kConvPadding
+		|| c->opad_f != 0 || c->kt != NNET_KT || c->fin <= 1 || (c->fin - 1) % kDecoderBins
+		|| c->cin <= 0 || c->cin % kDecoderChannels || c->cout <= 0
+		|| (size_t)c->cout > SIZE_MAX / sizeof (double) / NNET_KT / kConvTaps / c->cin)
+	{
+		return NULL;
+	}
+	double* packed = malloc ((size_t)c->cin * c->cout * c->kt * kConvTaps * sizeof (double));
+	if (!packed) { return NULL; }
+	double* dst = packed;
+	for (int i = 0; i < c->kt; i++)
+	{
+		for (int cb = 0; cb < c->cin; cb += kDecoderChannels)
+		{
+			for (int co = 0; co < c->cout; co++)
+			{
+				for (int j = 0; j < kDecoderChannels; j++)
+				{
+					size_t row = ((size_t)(cb + j) * c->cout + co) * c->kt + i;
+					memcpy (dst, c->w + row * kConvTaps, kConvTaps * sizeof (double));
+					dst += kConvTaps;
+				}
+			}
+		}
+	}
+	return packed;
+}
+#endif
+
+static CONVT2D create_convt2d
 	(
 	int cin,
 	int cout,
@@ -461,12 +648,18 @@ CONVT2D create_convt2d
 	c->ring = (double*) malloc0 ((size_t)kt * cin * fin * sizeof (double));
 	c->y    = (double*) malloc0 ((size_t)cout * c->fout  * sizeof (double));
 	c->head = 0;
+#if defined(NEREUS_NNR_ARM64_CONV)
+	c->packed = pack_decoder (c);
+#endif
 	return c;
 }
 
-void destroy_convt2d (CONVT2D c)
+static void destroy_convt2d (CONVT2D c)
 {
 	if (c == 0) return;
+#if defined(NEREUS_NNR_ARM64_CONV)
+	free (c->packed);
+#endif
 	_aligned_free (c->y);
 	_aligned_free (c->ring);
 	_aligned_free (c->tap_i);
@@ -477,13 +670,122 @@ void destroy_convt2d (CONVT2D c)
 	_aligned_free (c);
 }
 
-void flush_convt2d (CONVT2D c)
+static void flush_convt2d (CONVT2D c)
 {
 	memset (c->ring, 0, (size_t)c->kt * c->cin * c->fin * sizeof (double));
 	c->head = 0;
 }
 
-const double* run_convt2d (CONVT2D c, const double* x)
+#if defined(NEREUS_NNR_ARM64_CONV)
+// Same tap order and boundaries as accumulate_decoder_pairs below.
+// Keep the partial sums in NEON registers across the channel tile.
+static void run_packed_decoder (CONVT2D c)
+{
+	const int n = c->fin - 1;
+	const double* weights = c->packed;
+	for (int i = 0; i < c->kt; i++)
+	{
+		int s = (c->head - i + c->kt) % c->kt;
+		for (int cb = 0; cb < c->cin; cb += kDecoderChannels)
+		{
+			const double* input = c->ring + ((size_t)s * c->cin + cb) * c->fin;
+			const int first = i == 0 && cb == 0;
+			for (int co = 0; co < c->cout; co++, weights += kDecoderChannels * kConvTaps)
+			{
+				double* y = c->y + (size_t)co * c->fout;
+				for (int base = 0; base < n; base += kDecoderBins)
+				{
+					float64x2_t even[kDecoderVectors], odd[kDecoderVectors];
+					for (int k = 0; k < kDecoderVectors; k++)
+					{
+						if (first)
+						{
+							even[k] = odd[k] = vdupq_n_f64 (c->b[co]);
+						}
+						else
+						{
+							float64x2x2_t pair = vld2q_f64 (y + 2 * base + 4 * k);
+							even[k] = pair.val[0];
+							odd[k] = pair.val[1];
+						}
+					}
+					for (int j = 0; j < kDecoderChannels; j++)
+					{
+						const double* x = input + (size_t)j * c->fin + base;
+						const double* w = weights + j * kConvTaps;
+						float64x2_t lo = vld1q_f64 (w), hi = vld1q_f64 (w + 2);
+#pragma GCC unroll 8
+						for (int k = 0; k < kDecoderVectors; k++)
+						{
+							float64x2_t next = vld1q_f64 (x + 2 * k + 1);
+							float64x2_t mid = vld1q_f64 (x + 2 * k);
+							even[k] = vfmaq_laneq_f64 (even[k], next, lo, 0);
+							odd[k]  = vfmaq_laneq_f64 (odd[k],  next, lo, 1);
+							even[k] = vfmaq_laneq_f64 (even[k], mid, hi, 0);
+							odd[k]  = vfmaq_laneq_f64 (odd[k],  mid, hi, 1);
+							if (base != 0 || k != 0)
+							{
+								even[k] = vfmaq_n_f64 (even[k], vld1q_f64 (x + 2 * k - 1), w[4]);
+							}
+							else
+							{
+								// Bin zero has no left neighbor. Only update lane one.
+								double second = fma (w[4], x[0], vgetq_lane_f64 (even[k], 1));
+								even[k] = vsetq_lane_f64 (second, even[k], 1);
+							}
+						}
+					}
+					for (int k = 0; k < kDecoderVectors; k++)
+					{
+						float64x2x2_t pair = {{even[k], odd[k]}};
+						vst2q_f64 (y + 2 * base + 4 * k, pair);
+					}
+				}
+				// The unpaired last bin has no right neighbor.
+				double tail = first ? c->b[co] : y[2 * n];
+				for (int j = 0; j < kDecoderChannels; j++)
+				{
+					const double* x = input + (size_t)j * c->fin;
+					const double* w = weights + j * kConvTaps;
+					tail += w[2] * x[n];
+					tail += w[4] * x[n - 1];
+				}
+				y[2 * n] = tail;
+			}
+		}
+	}
+}
+
+// The five taps alternate even and odd bins. Update each pair once in
+// ascending tap order. The first pair has no left neighbor, and the final
+// bin is even and has no right neighbor. The caller checks n >= 2.
+// From TAPR nnet.c:440,521-537,1280 [@92e842f]. The input ring, model
+// weights and decoder output have separate storage.
+static void accumulate_decoder_pairs (double* restrict y, const double* x, const double* w, int n)
+{
+	int k;
+	y[0] += w[0] * x[1];
+	y[1] += w[1] * x[1];
+	y[0] += w[2] * x[0];
+	y[1] += w[3] * x[0];
+	for (k = 1; k < n - 1; k++)
+	{
+		double even = y[2 * k];
+		double odd = y[2 * k + 1];
+		even += w[0] * x[k + 1];
+		odd += w[1] * x[k + 1];
+		even += w[2] * x[k];
+		odd += w[3] * x[k];
+		even += w[4] * x[k - 1];
+		y[2 * k] = even;
+		y[2 * k + 1] = odd;
+	}
+	y[2 * k] += w[2] * x[k];
+	y[2 * k] += w[4] * x[k - 1];
+}
+#endif
+
+static const double* run_convt2d (CONVT2D c, const double* x)
 {
 	const int Cin = c->cin, Cout = c->cout;
 	const int Fin = c->fin, Fout = c->fout;
@@ -494,6 +796,14 @@ const double* run_convt2d (CONVT2D c, const double* x)
 	c->head = (c->head + 1) % kt;
 	memcpy (c->ring + (size_t)c->head * Cin * Fin, x,
 		(size_t)Cin * Fin * sizeof (double));
+
+#if defined(NEREUS_NNR_ARM64_CONV)
+	if (c->packed)
+	{
+		run_packed_decoder (c);
+		return c->y;
+	}
+#endif
 
 	for (co = 0; co < Cout; co++)
 	{
@@ -511,6 +821,14 @@ const double* run_convt2d (CONVT2D c, const double* x)
 			{
 				const double* wk = c->w + (((size_t)ci * Cout + co) * kt + i) * kf;
 				double* yco = c->y + (size_t)co * Fout;
+#if defined(NEREUS_NNR_ARM64_CONV)
+				if (kf == kConvTaps && sf == kConvStride && pf == kConvPadding
+					&& Fin >= 2 && c->opad_f == 0)
+				{
+					accumulate_decoder_pairs (yco, xr, wk, Fin);
+					continue;
+				}
+#endif
 				for (j = 0; j < kf; j++)
 				{
 					const double wv = wk[j];
@@ -525,7 +843,7 @@ const double* run_convt2d (CONVT2D c, const double* x)
 	return c->y;
 }
 
-int getFout_convt2d (CONVT2D c)
+static int getFout_convt2d (CONVT2D c)
 {
 	return c->fout;
 }
@@ -549,9 +867,9 @@ typedef struct _dfhead
 	double* ring_re;
 	double* ring_im;
 	int head;
-} dfhead;				/* DFHEAD is typedef'd in nnet.h */
+} dfhead;
 
-DFHEAD create_dfhead (int nbins, int order, double gmin_db, double gmax_db)
+static DFHEAD create_dfhead (int nbins, int order, double gmin_db, double gmax_db)
 {
 	int i;
 	DFHEAD d = (DFHEAD) malloc0 (sizeof (dfhead));
@@ -560,7 +878,7 @@ DFHEAD create_dfhead (int nbins, int order, double gmin_db, double gmax_db)
 	d->gmin  = pow (10.0, gmin_db / 20.0);
 	d->gmax  = pow (10.0, gmax_db / 20.0);
 	d->alpha = 1.0;
-	d->knee  = pow (10.0, -10.0 / 20.0);		// -10 dB
+	d->knee  = pow (10.0, -10.0 / 20.0);
 	d->a_att = 0.0;
 	d->a_rel = 0.0;
 	d->gprev = (double*) malloc0 (nbins * sizeof (double));
@@ -571,7 +889,7 @@ DFHEAD create_dfhead (int nbins, int order, double gmin_db, double gmax_db)
 	return d;
 }
 
-void destroy_dfhead (DFHEAD d)
+static void destroy_dfhead (DFHEAD d)
 {
 	if (d == 0) return;
 	_aligned_free (d->gprev);
@@ -580,7 +898,7 @@ void destroy_dfhead (DFHEAD d)
 	_aligned_free (d);
 }
 
-void flush_dfhead (DFHEAD d)
+static void flush_dfhead (DFHEAD d)
 {
 	if (d->gprev)
 	{
@@ -592,7 +910,7 @@ void flush_dfhead (DFHEAD d)
 	d->head = 0;
 }
 
-void run_dfhead
+static void run_dfhead
 	(
 	DFHEAD d,
 	const double* xre,
@@ -694,37 +1012,37 @@ void run_dfhead
 	}
 }
 
-void setGains_dfhead (DFHEAD d, double gmin_db, double gmax_db)
+static void setGains_dfhead (DFHEAD d, double gmin_db, double gmax_db)
 {
 	d->gmin = pow (10.0, gmin_db / 20.0);
 	d->gmax = pow (10.0, gmax_db / 20.0);
 }
 
-void setAlpha_dfhead (DFHEAD d, double alpha)
+static void setAlpha_dfhead (DFHEAD d, double alpha)
 {
 	if (alpha < 0.0) alpha = 0.0;
 	if (alpha > 4.0) alpha = 4.0;
 	d->alpha = alpha;
 }
 
-double getAlpha_dfhead (DFHEAD d)
+static double getAlpha_dfhead (DFHEAD d)
 {
 	return d->alpha;
 }
 
-void setKnee_dfhead (DFHEAD d, double knee_db)
+static void setKnee_dfhead (DFHEAD d, double knee_db)
 {
 	if (knee_db < 0.0)  knee_db = 0.0;
 	if (knee_db > 40.0) knee_db = 40.0;
 	d->knee = pow (10.0, -knee_db / 20.0);
 }
 
-double getKnee_dfhead (DFHEAD d)
+static double getKnee_dfhead (DFHEAD d)
 {
 	return -20.0 * log10 (d->knee);
 }
 
-void setSmooth_dfhead (DFHEAD d, double att_ms, double rel_ms,
+static void setSmooth_dfhead (DFHEAD d, double att_ms, double rel_ms,
 	double frame_rate)
 {
 	if (att_ms < 0.0) att_ms = 0.0;
@@ -755,7 +1073,7 @@ typedef struct _cond
 	double wstate;
 	double gain;
 	double* out;
-} cond;				/* COND is typedef'd in nnet.h */
+} cond;
 
 static void calc_cond (COND c)
 {
@@ -763,7 +1081,7 @@ static void calc_cond (COND c)
 	c->alpha = exp (-1.0 / (c->tau * c->frame_rate));
 }
 
-COND create_cond
+static COND create_cond
 	(
 	int nbins,
 	double cexp,
@@ -784,14 +1102,14 @@ COND create_cond
 	return c;
 }
 
-void destroy_cond (COND c)
+static void destroy_cond (COND c)
 {
 	if (c == 0) return;
 	_aligned_free (c->out);
 	_aligned_free (c);
 }
 
-void flush_cond (COND c)
+static void flush_cond (COND c)
 {
 	c->pstate = 0.0;
 	c->wstate = 0.0;
@@ -799,7 +1117,7 @@ void flush_cond (COND c)
 	memset (c->out, 0, 2 * (size_t)c->nbins * sizeof (double));
 }
 
-const double* run_cond (COND c, const double* xre, const double* xim)
+static const double* run_cond (COND c, const double* xre, const double* xim)
 {
 	const int K = c->nbins;
 	double* orr = c->out;
@@ -849,7 +1167,7 @@ double getGain_cond (COND c)
 	return c->gain;
 }
 
-void setTau_cond (COND c, double tau)
+static void setTau_cond (COND c, double tau)
 {
 	c->tau = tau;
 	calc_cond (c);
@@ -875,11 +1193,16 @@ typedef struct _dprnn
 	double* cat;
 	double* lin;
 	double* y;
-} dprnn;				/* DPRNN is typedef'd in nnet.h */
+
+	packed_gru forward, backward, temporal;
+	double* packed_ilin;
+	double* packed_tlin;
+} dprnn;
 
 static void dprnn_linear
 	(
 	double* y,
+	const double* packed,
 	const double* w,
 	const double* b,
 	const double* x,
@@ -889,6 +1212,15 @@ static void dprnn_linear
 {
 	int i, j;
 	double acc;
+#if defined(NEREUS_NNR_ARM64_CONV)
+	if (packed)
+	{
+		project_bins (y, NULL, packed, b, x, NULL, nin, nout);
+		return;
+	}
+#else
+	(void)packed;
+#endif
 	for (i = 0; i < nout; i++)
 	{
 		const double* row = w + (size_t)i * nin;
@@ -909,7 +1241,7 @@ static const double* dp_get (NNIO f, const char* prefix, const char* suffix,
 	return p;
 }
 
-DPRNN create_dprnn (NNIO f, const char* prefix, int nch, int nfreq, int hid)
+static DPRNN create_dprnn (NNIO f, const char* prefix, int nch, int nfreq, int hid)
 {
 	DPRNN d = (DPRNN) malloc0 (sizeof (dprnn));
 	const double *fw, *fu, *fbi, *fbh;
@@ -948,6 +1280,17 @@ DPRNN create_dprnn (NNIO f, const char* prefix, int nch, int nfreq, int hid)
 		return d;
 	}
 
+#if defined(NEREUS_NNR_ARM64_CONV)
+	d->forward.input   = pack_projection (fw, nch, 3 * hid);
+	d->forward.hidden  = pack_projection (fu, hid, 3 * hid);
+	d->backward.input  = pack_projection (bw, nch, 3 * hid);
+	d->backward.hidden = pack_projection (bu, hid, 3 * hid);
+	d->temporal.input  = pack_projection (tw, nch, 3 * nch);
+	d->temporal.hidden = pack_projection (tu, nch, 3 * nch);
+	d->packed_ilin = pack_projection (d->ilin_w, 2 * hid, nch);
+	d->packed_tlin = pack_projection (d->tlin_w, nch, nch);
+#endif
+
 	d->ifwd = create_gru (nch, hid, fw, fu, fbi, fbh);
 	d->ibwd = create_gru (nch, hid, bw, bu, bbi, bbh);
 
@@ -962,10 +1305,20 @@ DPRNN create_dprnn (NNIO f, const char* prefix, int nch, int nfreq, int hid)
 	return d;
 }
 
-void destroy_dprnn (DPRNN d)
+static void destroy_dprnn (DPRNN d)
 {
 	int i;
 	if (d == 0) return;
+#if defined(NEREUS_NNR_ARM64_CONV)
+	free (d->forward.input);
+	free (d->forward.hidden);
+	free (d->backward.input);
+	free (d->backward.hidden);
+	free (d->temporal.input);
+	free (d->temporal.hidden);
+	free (d->packed_ilin);
+	free (d->packed_tlin);
+#endif
 	if (d->tgru)
 		for (i = 0; i < d->nfreq; i++)
 			if (d->tgru[i]) destroy_gru (d->tgru[i]);
@@ -979,7 +1332,7 @@ void destroy_dprnn (DPRNN d)
 	_aligned_free (d);
 }
 
-void flush_dprnn (DPRNN d)
+static void flush_dprnn (DPRNN d)
 {
 	int i;
 	if (!d->ok) return;
@@ -988,7 +1341,7 @@ void flush_dprnn (DPRNN d)
 	flush_gru (d->ibwd);
 }
 
-const double* run_dprnn (DPRNN d, const double* x)
+static const double* run_dprnn (DPRNN d, const double* x)
 {
 	const int C = d->nch;
 	const int F = d->nfreq;
@@ -1007,29 +1360,48 @@ const double* run_dprnn (DPRNN d, const double* x)
 
 	for (f = 0; f < F; f++)
 	{
-		h = run_gru (d->ifwd, d->u + (size_t)f * C);
+		h = run_gru (d->ifwd, d->u + (size_t)f * C, &d->forward);
 		memcpy (d->cat + (size_t)f * 2 * H, h, H * sizeof (double));
 	}
 	for (f = F - 1; f >= 0; f--)
 	{
-		h = run_gru (d->ibwd, d->u + (size_t)f * C);
+		h = run_gru (d->ibwd, d->u + (size_t)f * C, &d->backward);
 		memcpy (d->cat + (size_t)f * 2 * H + H, h, H * sizeof (double));
 	}
 
 	for (f = 0; f < F; f++)
 	{
 		double* ur = d->u + (size_t)f * C;
-		dprnn_linear (d->lin, d->ilin_w, d->ilin_b,
+		dprnn_linear (d->lin, d->packed_ilin, d->ilin_w, d->ilin_b,
 			d->cat + (size_t)f * 2 * H, 2 * H, C);
 		for (c = 0; c < C; c++) ur[c] += d->lin[c];
 	}
 
-	// ---- inter: GRU across time, independent state at each frequency
-	for (f = 0; f < F; f++)
+	f = 0;
+#if defined(NEREUS_NNR_ARM64_CONV)
+	// Only the temporal GRUs are independent across adjacent frequencies.
+	if (d->temporal.input && d->temporal.hidden)
+	{
+		for (; f + 1 < F; f += 2)
+		{
+			double* ur = d->u + (size_t)f * C;
+			GRU a = d->tgru[f], b = d->tgru[f + 1];
+			project_bins (a->gi, b->gi, d->temporal.input, a->b_ih, ur, ur + C, C, 3 * C);
+			project_bins (a->gh, b->gh, d->temporal.hidden, a->b_hh, a->h, b->h, C, 3 * C);
+			for (int k = 0; k < 2; k++)
+			{
+				h = finish_gru (d->tgru[f + k], 0, 0, 0);
+				dprnn_linear (d->lin, d->packed_tlin, d->tlin_w, d->tlin_b, h, C, C);
+				for (c = 0; c < C; c++) { ur[k * C + c] += d->lin[c]; }
+			}
+		}
+	}
+#endif
+	for (; f < F; f++)
 	{
 		double* ur = d->u + (size_t)f * C;
-		h = run_gru (d->tgru[f], ur);
-		dprnn_linear (d->lin, d->tlin_w, d->tlin_b, h, C, C);
+		h = run_gru (d->tgru[f], ur, &d->temporal);
+		dprnn_linear (d->lin, d->packed_tlin, d->tlin_w, d->tlin_b, h, C, C);
 		for (c = 0; c < C; c++) ur[c] += d->lin[c];
 	}
 
@@ -1040,7 +1412,7 @@ const double* run_dprnn (DPRNN d, const double* x)
 	return d->y;
 }
 
-int ok_dprnn (DPRNN d)
+static int ok_dprnn (DPRNN d)
 {
 	return d->ok;
 }
@@ -1050,6 +1422,7 @@ typedef struct _nnet
 	int slot;
 	int nbins;
 	int lookahead;
+	double frame_rate;
 	double tau;
 	double gmax_db;
 	double sm_att;
@@ -1079,44 +1452,116 @@ typedef struct _nnet
 	double* p[2];
 	double* d[4];
 	double* cat[4];
-} nnet;				/* NNET is typedef'd in nnet.h */
+
+	double band_low;
+	double band_high;
+} nnet;
+
+static NNIO nnet_open_model (int slot, int verbose, int* source)
+{
+	NNIO f;
+
+	if (slot < 0 || slot >= NNET_NSLOTS) slot = 0;
+
+	if (nnet_model_path[slot][0] != '\0' &&
+		(f = nnio_open (nnet_model_path[slot])) != 0)
+	{
+		if (verbose)
+			dprintf ("nnet: slot %d using the model file '%s'\n",
+					 slot, nnet_model_path[slot]);
+		if (source) *source = 2;
+		return f;
+	}
+
+	if (*nnr_builtin[slot].size > 0 &&
+		(f = nnio_open_mem (nnr_builtin[slot].data, *nnr_builtin[slot].size,
+							"a built-in model")) != 0)
+	{
+		if (verbose)
+			dprintf ("nnet: no '%s' in the working directory - slot %d is "
+					 "using its built-in model\n",
+					 nnet_model_path[slot], slot);
+		if (source) *source = 1;
+		return f;
+	}
+
+	if (verbose)
+		dprintf ("nnet: slot %d is empty - no '%s' and nothing built in\n",
+				 slot, nnet_model_path[slot]);
+	return 0;
+}
+
+
+int nnet_probe_slot (int slot, int* nbins, int* nrate, int* nfft, int* hop,
+	int* lookahead, double* band_lo, double* band_hi)
+{
+	NNIO f;
+	int idx;
+	const double* v;
+	int lnb = 0, lnr = 16000, lnf = 512, lhp = 256, lla = 0;
+
+	double lbl = 0.0, lbh = 0.0;
+
+	if ((f = nnet_open_model (slot, 0, NULL)) == 0) return 0;
+
+	if ((v = nnio_get (f, "cfg", 7, 0, 0, 0)) != 0)
+		lnb = (int)v[0];
+
+	if ((idx = nnio_find (f, "geom")) >= 0 && nnio_numel (f, idx) == 3
+		&& (v = nnio_data (f, idx)) != 0)
+	{
+		lnr = (int)v[0];
+		lnf = (int)v[1];
+		lhp = (int)v[2];
+	}
+
+	if ((idx = nnio_find (f, "lookahead")) >= 0 && nnio_numel (f, idx) == 1
+		&& (v = nnio_data (f, idx)) != 0)
+		lla = (int)v[0];
+
+	if ((idx = nnio_find (f, "band")) >= 0 && nnio_numel (f, idx) == 2
+		&& (v = nnio_data (f, idx)) != 0)
+	{
+		lbl = v[0];
+		lbh = v[1];
+		if (lbl < 0.0 || lbh <= lbl)
+		{
+			dprintf ("nnet: slot %d model declares band %.1f-%.1f Hz, "
+					 "which is not usable - ignoring it\n", slot, lbl, lbh);
+			lbl = lbh = 0.0;
+		}
+	}
+
+	nnio_close (f);
+
+	if (lnb <= 0 || lnr <= 0 || lnf <= 0 || lhp <= 0 || lla < 0) return 0;
+	if (lnf % lhp != 0)
+	{
+		dprintf ("nnet: slot %d model hop %d does not divide fftsize %d\n",
+				 slot, lhp, lnf);
+		return 0;
+	}
+
+	if (nbins)     *nbins     = lnb;
+	if (nrate)     *nrate     = lnr;
+	if (nfft)      *nfft      = lnf;
+	if (hop)       *hop       = lhp;
+	if (lookahead) *lookahead = lla;
+	if (band_lo)   *band_lo   = lbl;
+	if (band_hi)   *band_hi   = lbh;
+	return 1;
+}
+
 
 static int nnet_build (NNET n)
 {
 	const double* cfg;
 	char nm[64];
-	int i, want, cin, cout, nf, selected_source = 0;
+	int i, want, cin, cout, nf;
 
 	if (n->slot < 0 || n->slot >= NNET_NSLOTS) n->slot = 0;
 
-	if (nnet_model_path[n->slot][0] != '\0' &&
-		(n->mf = nnio_open (nnet_model_path[n->slot])) != 0)
-	{
-		selected_source = 2;
-		dprintf ("nnet: slot %d using the model file '%s'\n",
-				 n->slot, nnet_model_path[n->slot]);
-	}
-	else if (*nnr_builtin[n->slot].size > 0 &&
-			 (n->mf = nnio_open_mem (nnr_builtin[n->slot].data,
-									 *nnr_builtin[n->slot].size,
-									 "a built-in model")) != 0)
-	{
-		selected_source = 1;
-		if (nnet_model_path[n->slot][0] != '\0')
-			dprintf ("nnet: could not open '%s' - slot %d is using "
-					 "its built-in model\n", nnet_model_path[n->slot], n->slot);
-		else
-			dprintf ("nnet: no model file set - slot %d is using "
-					 "its built-in model\n", n->slot);
-	}
-	else
-	{
-		dprintf ("nnet: slot %d is empty - no '%s' and nothing built in\n",
-				 n->slot, nnet_model_path[n->slot]);
-		return 0;
-	}
-
-	if (n->mf == 0) return 0;
+	if ((n->mf = nnet_open_model (n->slot, 1, &n->source)) == 0) return 0;
 	if ((cfg = nnio_get (n->mf, "cfg", 7, 0, 0, 0)) == 0) return 0;
 
 	if ((int)cfg[0] != n->nbins)
@@ -1206,17 +1651,12 @@ static int nnet_build (NNET n)
 	}
 
 	n->df = create_dfhead (n->nbins, n->order, n->floor_db, n->gmax_db);
-	setSmooth_dfhead (n->df, n->sm_att, n->sm_rel, (double) NNET_FRAME_RATE);
-	n->source = selected_source;
+	setSmooth_dfhead (n->df, n->sm_att, n->sm_rel, n->frame_rate);
 	return 1;
 }
 
-NNET create_nnet (int nbins, int lookahead, double floor_db)
-{
-	return create_nnet_slot (0, nbins, lookahead, floor_db);
-}
-
-NNET create_nnet_slot (int slot, int nbins, int lookahead, double floor_db)
+NNET create_nnet_slot (int slot, int nbins, int lookahead, double floor_db,
+	double frame_rate, double band_low, double band_high)
 {
 	NNET n = (NNET) malloc0 (sizeof (nnet));
 	n->slot      = slot;
@@ -1227,8 +1667,12 @@ NNET create_nnet_slot (int slot, int nbins, int lookahead, double floor_db)
 	n->sm_att = 0.0;
 	n->sm_rel = 0.0;
 	n->floor_db  = floor_db;
+	n->band_low = band_low;
+	n->band_high = band_high;
 
-	n->cnd = create_cond (nbins, 0.3, n->tau, 62.5, 1.0e-9);
+	if (!(frame_rate > 0.0)) frame_rate = 62.5;
+	n->frame_rate = frame_rate;
+	n->cnd = create_cond (nbins, 0.3, n->tau, frame_rate, 1.0e-9);
 
 	n->ready = nnet_build (n);
 	if (!n->ready)
@@ -1307,16 +1751,7 @@ static const char* nnp_name[NNP_NSTAGE] = {
 
 double nnp_now (void)
 {
-#if defined(_WIN32) || defined(_WIN64)
-    LARGE_INTEGER f, t;
-    QueryPerformanceFrequency (&f);
-    QueryPerformanceCounter (&t);
-    return (double)t.QuadPart / (double)f.QuadPart;
-#else
-    struct timespec ts;
-    clock_gettime (CLOCK_MONOTONIC, &ts);
-    return (double)ts.tv_sec + 1e-9 * (double)ts.tv_nsec;
-#endif
+    return wdsp_seconds ();
 }
 
 static long long nnp_frames = 0;
@@ -1346,17 +1781,13 @@ void report_profile_nnet (void)
         return;
     }
 
-#if defined(_WIN32) || defined(_WIN64)
     {
         char full[1024];
-        if (_fullpath (full, NNP_OUTFILE, sizeof (full)) != NULL)
+        if (wdsp_full_path (full, sizeof (full), NNP_OUTFILE) != NULL)
             dprintf ("NNR profile written to %s\n", full);
         else
             dprintf ("NNR profile written to %s\n", NNP_OUTFILE);
     }
-#else
-    dprintf ("NNR profile written to %s\n", NNP_OUTFILE);
-#endif
 
     fprintf (f, "NNR inference profile\n");
     fprintf (f, "=====================\n\n");
@@ -1396,7 +1827,7 @@ void report_profile_nnet (void)
 #endif
 
 
-void runCore_nnet (NNET n, const double* x)
+static void runCore_nnet (NNET n, const double* x)
 {
 	NNP_START (NNP_TOTAL);
 	const double* y;
@@ -1511,12 +1942,6 @@ void run_nnet
 	NNP_STOP (NNP_DFHEAD);
 }
 
-/********************************************************************************************************
-*																										*
-*										Properties / Diagnostics										*
-*																										*
-********************************************************************************************************/
-
 static void nnet_testmode
 	(
 	NNET n,
@@ -1591,8 +2016,7 @@ void setSmooth_nnet (NNET n, double att_ms, double rel_ms)
 	n->sm_att = att_ms;
 	n->sm_rel = rel_ms;
 	if (n->df)
-		setSmooth_dfhead (n->df, att_ms, rel_ms,
-			(double) NNET_FRAME_RATE);
+		setSmooth_dfhead (n->df, att_ms, rel_ms, n->frame_rate);
 }
 
 void getSmooth_nnet (NNET n, double* att_ms, double* rel_ms)
@@ -1676,6 +2100,15 @@ int getBins_nnet (NNET n)
 int getLookahead_nnet (NNET n)
 {
 	return n->lookahead;
+}
+
+int getTrainingBand (NNET n, double* band_low, double* band_high)
+{
+	if (n == 0) { *band_low = *band_high = 0.0; return 0; }
+	*band_low  = n->band_low;
+	*band_high = n->band_high;
+	if (n->band_low == 0.0 && n->band_high == 0.0) return 0;
+	else                                           return 1;
 }
 
 PORT void

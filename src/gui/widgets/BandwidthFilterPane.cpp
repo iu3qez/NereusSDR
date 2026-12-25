@@ -87,6 +87,18 @@
 //
 // =================================================================
 // Modification history (NereusSDR):
+//   2026-12-14 - Resume the settled display on its first new input.
+//                 J.J. Boyd (KG4VCF), assisted by OpenAI Codex.
+//   2026-12-14 - Optional RX pane input recording for offline replay.
+//                 J.J. Boyd (KG4VCF), AI-assisted via OpenAI Codex.
+//   2026-12-14 - Retain detail and smooth pan fallback frames in the dock.
+//                 J.J. Boyd (KG4VCF), assisted by OpenAI Codex.
+//   2026-12-14 - Recover the visible part of a filter when detail stops.
+//                 J.J. Boyd (KG4VCF), assisted by OpenAI Codex.
+//   2026-12-13 - Pace detailed filter display updates independently of delivery.
+//                 J.J. Boyd (KG4VCF), assisted by OpenAI Codex.
+//   2026-12-13 - Follow the detailed TX trace once per spectrum frame.
+//                 J.J. Boyd (KG4VCF), AI-assisted via OpenAI Codex.
 //   2026-12-12 - Slice trace, optional computed response and precise width.
 //                 J.J. Boyd (KG4VCF), AI-assisted via OpenAI Codex.
 //   2026-10-07 - Ported in C++20/Qt6 for NereusSDR by J.J. Boyd
@@ -107,6 +119,10 @@
 // =================================================================
 
 // Modification history (NereusSDR):
+//   2026-12-23 - The passband, its handles and its WDSP response are
+//                 drawn from the CW receive shift (R-CW-24).
+//                 Simo (IU3QEZ), AI-assisted via Anthropic Claude
+//                 Code.
 //   2026-10-12 - Floor cached painter fonts only in the workspace look.
 //                 J.J. Boyd (KG4VCF), AI-assisted via OpenAI Codex.
 //   2026-11-26 - GPU builds draw the pane on a QRhiWidget surface: the parts under
@@ -130,6 +146,7 @@
 #include "gui/styles/WorkspacePreview.h"
 #include "core/RxChannel.h"
 #include "gui/widgets/BandwidthFilterPane.h"
+#include "gui/widgets/LongPathTrace.h"
 
 #include "gui/instruments/InstrumentStyle.h"
 #include "core/LogCategories.h"
@@ -174,6 +191,7 @@ constexpr int kPadBottom = 20;
 // Six leaves room to spare. tst_bandwidth_filter_pane_paint measures the
 // reach and fails if a trace ever changes a row outside the band.
 constexpr int kTraceBandBelow = 6;
+constexpr int kSettleMs = 100;
 
 // NereusSDR: the largest whole pixel ratio the kept ground picture is
 // made for, and the most device pixels it may hold (6 MB at four bytes
@@ -251,6 +269,29 @@ BandwidthFilterPane::BandwidthFilterPane(QWidget* parent)
     if (m_gpu) {
         m_surface = new GpuSurface(this);
         m_surface->setGeometry(rect());
+        if (qEnvironmentVariableIntValue("NEREUS_TRACE_MINI") == 1) {
+            connect(m_surface, &QRhiWidget::frameSubmitted, this,
+                    [this, clock = QElapsedTimer{}, last = qint64{0}, worst = qint64{0}, count = 0]() mutable {
+                constexpr int kWindowMs = 5000;
+                if (!clock.isValid()) {
+                    clock.start();
+                    return;
+                }
+                const qint64 now = clock.elapsed();
+                worst = qMax(worst, now - last);
+                last = now;
+                ++count;
+                if (now >= kWindowMs) {
+                    qCInfo(lcMeter) << "Filter pane slice" << m_sourceSlice << "submitted" << count
+                                    << "in ms" << now << "max gap ms" << worst << "detail" << m_hasMiniTrace
+                                    << "points" << m_trace.size();
+                    clock.restart();
+                    last = 0;
+                    worst = 0;
+                    count = 0;
+                }
+            });
+        }
     }
 #endif
     // Klein genug fuer den Platz im RxApplet (dort rund 92 px), gross
@@ -258,6 +299,10 @@ BandwidthFilterPane::BandwidthFilterPane(QWidget* parent)
     setMinimumHeight(84);
     setMinimumWidth(180);
     setMouseTracking(true);
+    constexpr int kPaintIntervalMs = 16;
+    m_frameTimer.setTimerType(Qt::PreciseTimer);
+    m_frameTimer.setInterval(kPaintIntervalMs);
+    connect(&m_frameTimer, &QTimer::timeout, this, &BandwidthFilterPane::advanceDisplay);
     // NereusSDR: paintEvent fills the whole rect with the opaque inset
     // ground before anything else, in every state, so nothing behind the
     // pane needs repainting first. Set where the color is resolved.
@@ -393,9 +438,26 @@ void BandwidthFilterPane::setVfoFrequency(double hz)
     update();
 }
 
-// From Longpath src/gui/widgets/BandwidthFilterPane.cpp:109 [@551576e3]
-void BandwidthFilterPane::setTrace(const QVector<float>& dbm)
+// NereusSDR-original (R-CW-24).
+void BandwidthFilterPane::setPassbandOffset(int hz)
 {
+    if (m_passbandOffsetHz == hz) { return; }
+    m_passbandOffsetHz = hz;
+    update();
+}
+
+// From Longpath src/gui/widgets/BandwidthFilterPane.cpp:109 [@551576e3]
+void BandwidthFilterPane::setTrace(const QVector<float>& dbm, double left, double right)
+{
+    if (!dbm.isEmpty() && (left != m_traceLeft || right != m_traceRight)) {
+        // Equal-length arrays can describe different frequency windows.
+        m_traceLeft = left;
+        m_traceRight = right;
+        m_frameTimer.stop();
+        m_displayTrace.clear();
+        m_trace.clear();
+        m_avgLine.clear();
+    }
     // ── Beruhigen, wie es OpenHPSDR zeigt ───────────────────────────
     //
     // Der Betreiber am 2026-08-23: "extrem unruhig, linie zu dick!
@@ -426,8 +488,25 @@ void BandwidthFilterPane::setTrace(const QVector<float>& dbm)
     // Zeitliches Gleiten allein genuegt: Rauschen ist von Bild zu Bild
     // zufaellig und mittelt sich damit ohnehin weg, ein Traeger steht
     // still und bleibt stehen.
+    // A bound pane uses the same presentation clock for the pan fallback
+    // as for analyzer frames. Standalone traces retain direct painting.
+    const bool paced = m_sourceSlice >= 0 || m_hasMiniTrace;
+    if (dbm.isEmpty() || !paced) {
+        m_frameTimer.stop();
+        m_displayTrace.clear();
+    }
     if (dbm.isEmpty()) {
-        if (!m_trace.isEmpty()) { m_trace.clear(); update(); }
+        if (m_hasMiniTrace || m_miniTransmit) {
+            m_hasMiniTrace = false;
+            m_miniTransmit = false;
+            m_avgLine.clear();
+            setResponse({}, 0, 0);
+            update();
+        }
+        if (!m_trace.isEmpty()) {
+            m_trace.clear();
+            update();
+        }
         return;
     }
 
@@ -458,9 +537,72 @@ void BandwidthFilterPane::setTrace(const QVector<float>& dbm)
             m_trace[i] = m_trace[i] * (1.0f - a) + in[i] * a;
         }
     }
+    if (paced) {
+        const bool settled = !m_frameTimer.isActive() && m_stepClock.isValid()
+            && m_lastTrace.isValid() && m_lastTrace.elapsed() >= kSettleMs;
+        m_lastTrace.start();
+        advanceAverage();
+        if (m_displayTrace.size() == m_trace.size() && isVisible()) {
+            // Never restart a running timer on input. A batch of new frames
+            // replaces the target without postponing the next screen update.
+            if (!m_frameTimer.isActive()) {
+                // A settled trace has already waited for a tick. Take the
+                // elapsed step now instead of adding another timer interval
+                // to the input gap. Subsequent frames stay on the same clock.
+                if (settled && m_stepClock.elapsed() >= m_frameTimer.interval()) {
+                    advanceDisplay();
+                } else {
+                    m_stepClock.start();
+                }
+                m_frameTimer.start();
+            }
+            return;
+        }
+        m_displayTrace = m_trace;
+    }
+    requestTracePaint();
+}
+
+void BandwidthFilterPane::advanceAverage()
+{
+    // NereusSDR: the average line's step, which Longpath takes where it
+    // draws the line (paintTrace); nothing drawn before it reads it.
+    if (m_avgLine.size() != m_trace.size()) {
+        m_avgLine = m_trace;
+    } else {
+        // From Longpath src/gui/widgets/BandwidthFilterPane.cpp:488 [@551576e3]
+        constexpr float aa = 0.02f;
+        for (int i = 0; i < m_trace.size(); ++i) {
+            m_avgLine[i] = m_avgLine[i] * (1.0f - aa) + m_trace[i] * aa;
+        }
+    }
+}
+
+void BandwidthFilterPane::advanceDisplay()
+{
+    // Time-based motion toward the latest real bins, with a hard stop.
+    // A paused feed cannot keep animating or replay an old queue.
+    constexpr double kResponseMs = 26.0;
+    const qint64 elapsed = m_stepClock.restart();
+    if (!isVisible() || m_lastTrace.elapsed() >= kSettleMs
+        || elapsed >= kSettleMs || m_displayTrace.size() != m_trace.size()) {
+        m_frameTimer.stop();
+        m_displayTrace = m_trace;
+    } else {
+        const float fraction = static_cast<float>(-std::expm1(-double(elapsed) / kResponseMs));
+        for (qsizetype i = 0; i < m_trace.size(); ++i) {
+            m_displayTrace[i] += (m_trace.at(i) - m_displayTrace.at(i)) * fraction;
+        }
+    }
+    if (isVisible()) {
+        requestTracePaint();
+    }
+}
+
+void BandwidthFilterPane::requestTracePaint()
+{
     // NereusSDR: only the rows the curve can reach, where Longpath repaints
-    // the whole pane (update()). Still one paint per trace, so the average
-    // line, which moves a step on every paint, keeps its speed.
+    // the whole pane (update()).
     // NereusSDR: on the GPU, a frame of the surface alone; nothing of the
     // window is painted with QPainter for a new trace.
     if (m_gpu) {
@@ -482,33 +624,69 @@ void BandwidthFilterPane::setSpan(int hz)
     update();
 }
 
+bool BandwidthFilterPane::hasFreshMiniTrace() const
+{
+    // The presentation timer stops once the curve settles. Only an incoming
+    // trace can refresh this deadline, even if the first frame was the last.
+    // Allow jitter even at the allocator's minimum of one frame per second.
+    constexpr int kDetailTimeoutMs = 1250;
+    return m_hasMiniTrace && m_lastTrace.isValid() && m_lastTrace.elapsed() < kDetailTimeoutMs;
+}
+
 // Keep the slice analyzer's native resolution independent of the main pan's
 // zoom. Each input bin covers spanHz / count Hz. Use the bins whose centres
 // lie in the pane and let the existing trace renderer join their peaks.
-void BandwidthFilterPane::setMiniTrace(const QVector<float>& bins, double centreHz, double spanHz)
+void BandwidthFilterPane::setMiniTrace(const QVector<float>& bins, double centreHz, double spanHz, bool transmit)
 {
     const double offset = m_vfoHz - centreHz;
     if (bins.size() < 2 || !std::isfinite(offset) || !std::isfinite(spanHz)
         || spanHz < m_spanHz + 2 * std::abs(offset)) {
-        m_hasMiniTrace = false;
-        m_avgLine.clear();
+        // The Core can repeat suspension notices while the pan keeps
+        // updating. Clearing a second time would erase that live fallback.
+        if (!m_hasMiniTrace && !m_miniTransmit) { return; }
         setTrace({});
-        setResponse({}, 0, 0);
         return;
     }
     const double binsPerHz = bins.size() / spanHz;
     const int count = qRound(m_spanHz * binsPerHz);
+    if (count < 2) {
+        if (m_hasMiniTrace) { setTrace({}); }
+        return;
+    }
     const int first = qBound(0, qRound((bins.size() - count) * .5 + offset * binsPerHz),
                              int(bins.size()) - count);
-    m_hasMiniTrace = count >= 2;
-    setTrace(m_hasMiniTrace ? bins.mid(first, count) : QVector<float>{});
+    if (!m_hasMiniTrace || m_miniTransmit != transmit) {
+        // Never average the previous receiver into the new transmitter or vice versa.
+        m_miniTransmit = transmit;
+        m_frameTimer.stop();
+        m_displayTrace.clear();
+        m_trace.clear();
+        m_avgLine.clear();
+        if (transmit) { setResponse({}, 0, 0); }
+        update();
+    }
+    m_hasMiniTrace = true;
+    const QVector<float> cropped = bins.mid(first, count);
+    static LongPathTrace::Recorder capture(qEnvironmentVariable("NEREUS_CAPTURE_LONGPATH"));
+    if (capture.active() && !transmit && m_sourceSlice == 0 && isVisible()
+        && !capture.append(m_spanHz, m_low, m_high, cropped)) {
+        qCWarning(lcMeter) << "Could not save LongPath replay capture";
+    }
+    setTrace(cropped);
+}
+
+QString BandwidthFilterPane::traceLabel() const
+{
+    if (!m_miniTransmit) { return m_label; }
+    const QString letter(QChar(QLatin1Char('A').unicode() + m_sourceSlice));
+    return QStringLiteral("TX ") + (m_label == QStringLiteral("RX ") + letter ? letter : m_label);
 }
 
 void BandwidthFilterPane::setSourceSlice(int id)
 {
     if (m_sourceSlice == id) { return; }
     m_sourceSlice = id;
-    setMiniTrace({}, 0, 0);
+    setTrace({});
     emit sourceSliceChanged();
 }
 
@@ -587,8 +765,8 @@ int BandwidthFilterPane::xToHz(int x) const
 // From Longpath src/gui/widgets/BandwidthFilterPane.cpp:227 [@551576e3]
 BandwidthFilterPane::Zone BandwidthFilterPane::zoneAt(int x) const
 {
-    const int xl = hzToX(m_low);
-    const int xh = hzToX(m_high);
+    const int xl = passbandToX(m_low);
+    const int xh = passbandToX(m_high);
 
     // Bei beiden in Reichweite gewinnt die naehere — sonst laesst sich
     // ein sehr schmaler Durchlass nur an einer Seite anfassen.
@@ -744,7 +922,7 @@ int BandwidthFilterPane::baseLayerScale(const QPainter& p, QImage::Format* forma
 void BandwidthFilterPane::stampBase(QPainter& p, int scale, QImage::Format format,
                                     const QRect& r, const QVector<int>& marks, int xl, int xh)
 {
-    const BaseKey key{size(), scale, format, m_vfoHz, m_spanHz, m_low, m_high};
+    const BaseKey key{size(), scale, format, m_vfoHz, m_passbandOffsetHz, m_spanHz, m_low, m_high};
     if (m_base.isNull() || !(key == m_baseKey)) {
         m_base = QImage(size() * scale, format);
         m_base.setDevicePixelRatio(scale);
@@ -828,8 +1006,8 @@ void BandwidthFilterPane::prepareFrame()
         }
     }
 
-    frame.xl = hzToX(m_low);
-    frame.xh = hzToX(m_high);
+    frame.xl = passbandToX(m_low);
+    frame.xh = passbandToX(m_high);
 
     // ── Das Signal ──────────────────────────────────────────────────
     //
@@ -862,7 +1040,8 @@ void BandwidthFilterPane::prepareFrame()
     // Those two are found here without ordering the rest, in a list
     // kept between paints; they are the same two values.
     QVector<float>& sorted = m_sortScratch;
-    sorted = m_trace;
+    const QVector<float>& shown = m_displayTrace.isEmpty() ? m_trace : m_displayTrace;
+    sorted = shown;
     const auto tenth = sorted.begin() + sorted.size() / 10;
     std::nth_element(sorted.begin(), tenth, sorted.end());
     const float lo = *tenth;
@@ -876,33 +1055,25 @@ void BandwidthFilterPane::prepareFrame()
     QPolygonF& poly = m_poly;
     poly.resize(0);
     poly.reserve(m_trace.size() + 2);
-    poly << QPointF(r.left(), bot);
+    const double startX = r.left() + (r.width() - 1.0) * m_traceLeft;
+    const double endX = r.left() + (r.width() - 1.0) * m_traceRight;
+    poly << QPointF(startX, bot);
     for (int i = 0; i < m_trace.size(); ++i) {
-        const double x = r.left()
-            + (r.width() - 1.0) * i / (m_trace.size() - 1.0);
-        const double y = bot - (m_trace[i] - lo) * yScale;
+        const double x = startX + (endX - startX) * i / (m_trace.size() - 1.0);
+        const double y = bot - (shown.at(i) - lo) * yScale;
         poly << QPointF(x, qBound<double>(top, y, bot));
     }
-    poly << QPointF(r.right(), bot);
+    poly << QPointF(endX, bot);
 
-    // NereusSDR: the average line's step, which Longpath takes where it
-    // draws the line (paintTrace); nothing drawn before it reads it.
-    if (m_avgLine.size() != m_trace.size()) {
-        m_avgLine = m_trace;
-    } else {
-        // From Longpath src/gui/widgets/BandwidthFilterPane.cpp:488 [@551576e3]
-        constexpr float aa = 0.02f;
-        for (int i = 0; i < m_trace.size(); ++i) {
-            m_avgLine[i] = m_avgLine[i] * (1.0f - aa) + m_trace[i] * aa;
-        }
+    if (m_displayTrace.isEmpty()) {
+        advanceAverage();
     }
     // NereusSDR: the point list is a member, emptied and filled again.
     QPolygonF& ap = m_avgPoly;
     ap.resize(0);
     ap.reserve(m_avgLine.size());
     for (int i = 0; i < m_avgLine.size(); ++i) {
-        const double x = r.left()
-            + (r.width() - 1.0) * i / (m_avgLine.size() - 1.0);
+        const double x = startX + (endX - startX) * i / (m_avgLine.size() - 1.0);
         const double y = bot - (m_avgLine[i] - lo) * yScale;
         ap << QPointF(x, qBound<double>(top, y, bot));
     }
@@ -1121,7 +1292,8 @@ void BandwidthFilterPane::paintResponse(QPainter& p, const QRect& r)
     };
     p.save();
     p.setRenderHint(QPainter::Antialiasing);
-    drawResponse(QRectF(r.left(),m_frame.top,r.width(),m_frame.bot-m_frame.top),0,m_spanHz);
+    // The response is baseband; the pane's middle is the VFO.
+    drawResponse(QRectF(r.left(),m_frame.top,r.width(),m_frame.bot-m_frame.top),-m_passbandOffsetHz,m_spanHz);
     const Zone edge=m_drag==Zone::None ? m_hover : m_drag;
     const bool atEdge=edge==Zone::LowEdge || edge==Zone::HighEdge;
     const int roomLeft=m_frame.xl-r.left(), roomRight=r.right()-m_frame.xh;
@@ -1142,7 +1314,7 @@ void BandwidthFilterPane::paintResponse(QPainter& p, const QRect& r)
     // On hover, show the same samples at a finer scale clear of the handle.
     if (atEdge && r.width()>=330 && m_frame.bot-m_frame.top>=76) {
         const int cutoff=edge==Zone::LowEdge ? m_low : m_high;
-        const bool placeRight=hzToX(cutoff)<r.center().x();
+        const bool placeRight=passbandToX(cutoff)<r.center().x();
         const int width=qMin(212,r.width()/2-15);
         const QRectF panel(placeRight ? r.right()-width-3 : r.left()+3,m_frame.top-3,
                            width,m_frame.bot-m_frame.top+2);
@@ -1296,13 +1468,14 @@ void BandwidthFilterPane::paintOver(QPainter& p)
     {
         const QFont& cap = m_capsFont;
         const QFontMetrics& fm = *m_capsMetrics;
-        const int tw = fm.horizontalAdvance(m_label) + 14;
+        const QString caption = traceLabel();
+        const int tw = fm.horizontalAdvance(caption) + 14;
         const int labelHeight = WorkspacePreview::enabled() ? qMax(14, fm.height() + 2) : 14;
         const QRect box(4, 4, tw, labelHeight);
         paintGlassChip(p, box, 7);
         p.setFont(cap);
         p.setPen(c.labelText);
-        p.drawText(box, Qt::AlignCenter, m_label);
+        p.drawText(box, Qt::AlignCenter, caption);
     }
 
     // ── Die Achse ───────────────────────────────────────────────────
@@ -1628,7 +1801,7 @@ void BandwidthFilterPane::gpuRender(QRhiCommandBuffer* cb)
     }
 
     const QRect plot = plotRect();
-    const BaseLayerKey baseKey{px, dpr, m_colorsGeneration, m_vfoHz, m_spanHz, m_low, m_high,
+    const BaseLayerKey baseKey{px, dpr, m_colorsGeneration, m_vfoHz, m_passbandOffsetHz, m_spanHz, m_low, m_high,
                                m_frame.valid, m_frame.top, m_frame.bot, plot};
     if (!m_baseLayerKey.has_value() || !(*m_baseLayerKey == baseKey)) {
         QImage img(px, QImage::Format_RGBA8888_Premultiplied);
@@ -1645,8 +1818,8 @@ void BandwidthFilterPane::gpuRender(QRhiCommandBuffer* cb)
         m_baseLayerKey = baseKey;
     }
 
-    OverlayLayerKey overlayKey{px, dpr, m_colorsGeneration, m_vfoHz, m_spanHz, m_low, m_high,
-                               int(m_hover), int(m_drag), m_label, m_accent.rgba(), m_hasFrequency,
+    OverlayLayerKey overlayKey{px, dpr, m_colorsGeneration, m_vfoHz, m_passbandOffsetHz, m_spanHz, m_low, m_high,
+                               int(m_hover), int(m_drag), traceLabel(), m_accent.rgba(), m_hasFrequency,
                                m_fontBase, m_readableFonts, isEnabled(), m_frame.valid,
                                m_frame.top, m_frame.bot, {0, 0, 0}};
     if (m_frame.valid) {

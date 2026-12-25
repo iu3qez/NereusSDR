@@ -1,5 +1,7 @@
 // no-port-check: NereusSDR-original. Authenticated GUI subscription lifecycle.
 // Modification history (NereusSDR):
+//   2026-12-14  J.J. Boyd (KG4VCF), AI-assisted via OpenAI Codex.
+//               Exercise an unchanged display deadline during a burst.
 //   2026-11-26  J.J. Boyd / KG4VCF  The frequency-scale drags aim at the widget's own
 //               frequency row (freqScaleRectForTest), not the 28 px row's old
 //               numbers; AI-assisted via Claude Code / Opus 5.5.
@@ -8748,11 +8750,22 @@ private slots:
         encoder.reset();
         QElapsedTimer waited;
         waited.start();
-        media->deliver(encoder.encode(frameAt(60, coreNow(), -90.0f)));
+        // A burst of later frames must leave the first wakeup in place.
+        // The mapped frame at the head of the queue has not moved.
+        auto* wake = controller.findChild<QTimer*>(QStringLiteral("remoteDisplayPresentTimer"));
+        QVERIFY(wake);
+        const qint64 burstStart = coreNow();
+        media->deliver(encoder.encode(frameAt(60, burstStart, -90.0f)));
+        QVERIFY(wake->isActive());
+        const int timerId = wake->timerId();
+        media->deliver(encoder.encode(frameAt(61, burstStart + kPeriodNs, -90.0f)));
+        QCOMPARE(wake->timerId(), timerId);
         QCOMPARE(int(frames.count()), framesBefore); // waits for its time
-        QTRY_COMPARE_WITH_TIMEOUT(int(frames.count()), framesBefore + 1, 2000);
+        QTRY_VERIFY_WITH_TIMEOUT(int(frames.count()) >= framesBefore + 1, 2000);
         // The base delay: the one-way trip plus the audio's 80 ms base hold.
         QVERIFY2(waited.elapsed() >= 60, qPrintable(QString::number(waited.elapsed())));
+        QTRY_COMPARE_WITH_TIMEOUT(int(frames.count()), framesBefore + 2, 2000);
+        QVERIFY(!wake->isActive());
         display = controller.displayTelemetry();
         QVERIFY(display.displayDelayMs.has_value());
         // Exactly half that round trip plus the hold, so between the two
@@ -8775,7 +8788,7 @@ private slots:
         const quint64 rowsBefore = widget->remoteRowsPushedForTest();
         QVector<float> split(128, -140.0f);
         for (int x = 64; x < 128; ++x) { split[x] = -60.0f; }
-        DisplayCodecFrame waiting = frameAt(61, coreNow(), -140.0f);
+        DisplayCodecFrame waiting = frameAt(62, coreNow(), -140.0f);
         waiting.waterfallDbm = split;
         waiting.traceDbm = split;
         media->deliver(encoder.encode(waiting));
@@ -8784,7 +8797,7 @@ private slots:
         widget->setCenterFrequency(centreBefore + 12023.4375);
         QCOMPARE(widget->centerFrequency(), centreBefore + 12023.4375);
         QVERIFY(!widget->renderedPixels().isEmpty());
-        // Frame 60's flat -90 dBm trace, reprojected: the right half is past
+        // Frame 61's flat -90 dBm trace, reprojected: the right half is past
         // its capture and shows its floor, which is -90 too.
         QVERIFY(std::abs(widget->renderedPixels().at(10) + 90.0f) < 1.0f);
         // The rows between the two frames (time the Core sent nothing, as
@@ -8813,7 +8826,7 @@ private slots:
         for (int step = 0; step < 12; ++step) {
             widget->setCenterFrequency(widget->centerFrequency() + 500.0);
             QVERIFY2(!widget->renderedPixels().isEmpty(), qPrintable(QString::number(step)));
-            media->deliver(encoder.encode(frameAt(62 + step, coreNow(), -100.0f)));
+            media->deliver(encoder.encode(frameAt(63 + step, coreNow(), -100.0f)));
             for (int wait = 0; wait < 5; ++wait) {
                 QTest::qWait(8);
                 QVERIFY2(!widget->renderedPixels().isEmpty(),
@@ -11801,6 +11814,25 @@ private slots:
                 Q_ARG(int, stream), Q_ARG(QVector<float>, iq));
             return framesSince(beforeNoPan, a) && framesSince(beforeNoPan, b);
         }(), 5'000);
+        // R-CW-24: in CW the window is asked for around filter offset 0.
+        const auto askedCentre = [&](int sliceId) {
+            double centre = 0.0;
+            for (const QJsonObject& request : controlsFor(outbound, QStringLiteral("subscribe"))) {
+                if (request.value(QStringLiteral("displayRole")).toString() == QLatin1String("mini")
+                    && request.value(QStringLiteral("sliceId")).toInt() == sliceId) {
+                    centre = request.value(QStringLiteral("centreHz")).toDouble();
+                }
+            }
+            return centre;
+        };
+        SliceModel* mirrored = remote.sliceById(a);
+        QVERIFY(mirrored);
+        first->setDspMode(DSPMode::CWU);
+        QTRY_COMPARE(mirrored->dspMode(), DSPMode::CWU);
+        QVERIFY(mirrored->cwShiftHz() < 0.0);
+        QTRY_COMPARE_WITH_TIMEOUT(askedCentre(a), mirrored->passbandOriginHz(), 5'000);
+        first->setDspMode(DSPMode::USB);
+        QTRY_COMPARE_WITH_TIMEOUT(askedCentre(a), mirrored->frequency(), 5'000);
         gui.setMiniDisplaySlices({a});
         QTRY_VERIFY(!unavailable.isEmpty());
         QTRY_COMPARE(daemon.activeEndpointCount(), 1);
@@ -11996,6 +12028,8 @@ private slots:
         const QList<QVariant>& rowShown = miniFrames.at(rowAt);
         QCOMPARE(rowShown.at(0).toInt(), sliceId);
         QVERIFY(rowShown.at(6).toBool()); // the waterfall advances
+        QVERIFY(!rowShown.at(7).toBool()); // no new trace to smooth
+        QVERIFY(miniFrames.at(wholeAt).at(7).toBool());
         const QVector<float> carried = rowShown.at(1).value<QVector<float>>();
         QCOMPARE(carried.size(), int(context.traceSamples));
         if (agreed) {

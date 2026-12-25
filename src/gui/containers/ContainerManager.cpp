@@ -7,10 +7,17 @@
 //
 // =================================================================
 // Modification history (NereusSDR):
+//   2026-12-21 - J.J. Boyd (KG4VCF), assisted by OpenAI Codex. Adapted
+//                Joe Torrey's (WD5Y) edge strip fix (#915, ac1b6b927).
+//   2026-12-17 - placeNewCanvasPanel: a panel new to a Blank Canvas draft
+//                 is centred, then fitted clear of the others. Brian Sutton
+//                 (W4KZO), AI-assisted via Anthropic Claude Code.
 //   2026-12-18 - reconcileWorkspace places a free container already on the
 //                 laid-out canvas once, not first at its saved rect: the
 //                 canvas no longer twitches on a close or move. J.J. Boyd
 //                 (KG4VCF), AI-assisted via Anthropic Claude Code.
+//   2026-12-13 - Per-meter ANAN menu and focused settings.
+//                 J.J. Boyd (KG4VCF), AI-assisted via OpenAI Codex.
 //   2026-12-12 - A free place already saved against a pane is kept when a
 //                 workspace profile is applied, even if the card hangs past
 //                 that pane. Switching from a canvas workspace to a normal
@@ -1616,7 +1623,11 @@ void ContainerManager::reconcileWorkspace(const WorkspaceDocument& document)
                     if (windowSized) {
                         form->resize(form->fittedSize(d.geometry.size()));
                     }
-                } else if (!placedBelow) {
+                } else if (!placedBelow && (d.dockMode != DockMode::PanelDocked || !edgeMode())) {
+                    // In the workspace look a strip owns a panel-docked
+                    // container's geometry. Re-applying the saved pre-dock
+                    // rect here made every commit fight the strip and resize
+                    // the group (and scramble its meters).
                     c->setGeometry(d.geometry);
                 }
             }
@@ -1637,6 +1648,8 @@ void ContainerManager::reconcileWorkspace(const WorkspaceDocument& document)
                 emit meterContextReady(meter, context);
                 emit meterReadyForPolling(meter);
             });
+            connect(host, &ContainerContentHost::meterSettingsRequested, this,
+                    [this, c](const QString& entryId) { openContainerSettings(c, entryId); });
             connect(host, &ContainerContentHost::reconciled, this, &ContainerManager::workspaceReconciled);
             // The container is never narrower than its content (JJ,
             // 2026-10-08). Queued: a split set while the window is built
@@ -2853,6 +2866,37 @@ void ContainerManager::followContentHeight(const QString& id)
     }
 }
 
+void ContainerManager::openContainerSettings(ContainerWidget* container, const QString& entryId)
+{
+    // The dialog opens once the menu that asked for it has returned,
+    // and belongs to the main window, never to the container's shell:
+    // Remove and Apply delete the container and its shell while the
+    // dialog is still open, and a dialog on the stack owned by the
+    // shell was freed with it (JJ 2026-10-09, "pointer being freed
+    // was not allocated").
+    QMetaObject::invokeMethod(this, [this, entryId, view = QPointer<ContainerWidget>(container)] {
+        if (!view || this->container(view->id()) != view.data()) {
+            return;
+        }
+        QWidget* shell = view->window();
+        QWidget* owner = m_dockParent ? m_dockParent->window() : nullptr;
+        // Owned by ScopedChildWidget: freed once even if the parent dies in exec().
+        ScopedChildWidget<ContainerSettingsDialog> dialogOwner(view.data(), owner, this);
+        ContainerSettingsDialog& dialog = *dialogOwner.get();
+        if (!entryId.isEmpty() && !dialog.selectDraftEntry(entryId)) { return; }
+        if (shell && shell != owner) {
+            // Over the shell, where it opened when the shell owned it.
+            if (shell->windowFlags().testFlag(Qt::WindowStaysOnTopHint)) {
+                dialog.setWindowFlag(Qt::WindowStaysOnTopHint);
+            }
+            QRect frame(QPoint(), dialog.size());
+            frame.moveCenter(shell->geometry().center());
+            dialog.move(frame.topLeft());
+        }
+        dialog.exec();
+    }, Qt::QueuedConnection);
+}
+
 void ContainerManager::wireContainer(ContainerWidget* container)
 {
     connect(container, &ContainerWidget::geometryInteractionStarted, this, [this, container] {
@@ -2915,34 +2959,7 @@ void ContainerManager::wireContainer(ContainerWidget* container)
         dockContainer(container->id());
     });
     connect(container, &ContainerWidget::settingsRequested, this,
-            [this, container]() {
-        // The dialog opens once the menu that asked for it has returned,
-        // and belongs to the main window, never to the container's shell:
-        // Remove and Apply delete the container and its shell while the
-        // dialog is still open, and a dialog on the stack owned by the
-        // shell was freed with it (JJ 2026-10-09, "pointer being freed
-        // was not allocated").
-        QMetaObject::invokeMethod(this, [this, view = QPointer<ContainerWidget>(container)] {
-            if (!view || this->container(view->id()) != view.data()) {
-                return;
-            }
-            QWidget* shell = view->window();
-            QWidget* owner = m_dockParent ? m_dockParent->window() : nullptr;
-            // Owned by ScopedChildWidget: freed once even if the parent dies in exec().
-            ScopedChildWidget<ContainerSettingsDialog> dialogOwner(view.data(), owner, this);
-            ContainerSettingsDialog& dialog = *dialogOwner.get();
-            if (shell && shell != owner) {
-                // Over the shell, where it opened when the shell owned it.
-                if (shell->windowFlags().testFlag(Qt::WindowStaysOnTopHint)) {
-                    dialog.setWindowFlag(Qt::WindowStaysOnTopHint);
-                }
-                QRect frame(QPoint(), dialog.size());
-                frame.moveCenter(shell->geometry().center());
-                dialog.move(frame.topLeft());
-            }
-            dialog.exec();
-        }, Qt::QueuedConnection);
-    });
+            [this, container] { openContainerSettings(container); });
     connect(container, &ContainerWidget::notesChanged, this,
             [this, container](const QString& notes) {
         emit containerTitleChanged(container->id(), notes);
@@ -3503,6 +3520,21 @@ void ContainerManager::fitNewCanvasPanel(WorkspaceDocument& draft, const QString
     }
 }
 
+void ContainerManager::placeNewCanvasPanel(WorkspaceDocument& draft, const QString& id) const
+{
+    if (!m_dockParent || !dockParentLaidOut()) {
+        return;
+    }
+    const QPoint centre = QRect(QPoint(0, 0), m_dockParent->size()).center();
+    for (ContainerDocument& panel : draft.containers) {
+        if (panel.id == id) {
+            panel.geometry.moveCenter(centre);
+            break;
+        }
+    }
+    fitNewCanvasPanel(draft, id);
+}
+
 bool ContainerManager::tidyCanvas()
 {
     if (!m_store || m_reconciling || !m_dockParent || !dockParentLaidOut()) {
@@ -3706,6 +3738,7 @@ void ContainerManager::bringAppletOnScreen(const QString& typeId)
         if (!holds) {
             continue;
         }
+        if (auto* host = contentHost(d.id)) { host->revealApplet(typeId); }
         FloatingContainer* form = m_floatingForms.value(d.id);
         if (const ContainerWidget* c = container(d.id); c && c->isFloating() && form && form->isVisible()) {
             keepWindowReachable(d.id);

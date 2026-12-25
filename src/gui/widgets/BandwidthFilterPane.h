@@ -70,6 +70,14 @@
 //
 // =================================================================
 // Modification history (NereusSDR):
+//   2026-12-18 - Export the edit signal to Windows test clients.
+//                 J.J. Boyd (KG4VCF), assisted by OpenAI Codex.
+//   2026-12-14 - Recover the visible part of a filter when detail stops.
+//                 J.J. Boyd (KG4VCF), assisted by OpenAI Codex.
+//   2026-12-13 - Pace detailed filter display updates independently of delivery.
+//                 J.J. Boyd (KG4VCF), assisted by OpenAI Codex.
+//   2026-12-13 - Follow the detailed TX trace once per spectrum frame.
+//                 J.J. Boyd (KG4VCF), AI-assisted via OpenAI Codex.
 //   2026-12-12 - Slice analyzer and passband editor interfaces.
 //                 J.J. Boyd (KG4VCF), AI-assisted via OpenAI Codex.
 //   2026-10-07 - Ported in C++20/Qt6 for NereusSDR by J.J. Boyd
@@ -84,6 +92,9 @@
 // =================================================================
 
 // Modification history (NereusSDR):
+//   2026-12-23 - setPassbandOffset(): the CW receive shift (R-CW-24).
+//                 Simo (IU3QEZ), AI-assisted via Anthropic Claude
+//                 Code.
 //   2026-10-12 - Track the approved workspace text minimum in paint caches.
 //                 J.J. Boyd (KG4VCF), AI-assisted via OpenAI Codex.
 //   2026-11-26 - A GPU surface (a QRhiWidget child) on GPU builds: kept
@@ -105,12 +116,15 @@
 #include "gui/widgets/BandwidthTraceGeometry.h"
 
 #include <QColor>
+#include <QElapsedTimer>
+#include <QTimer>
 #include <QFont>
 #include <QFontMetrics>
 #include <QImage>
 #include <QPen>
 #include <QPolygonF>
 #include <QString>
+#include "gui/NereusGuiExport.h"
 #include <QWidget>
 
 #include <array>
@@ -121,7 +135,7 @@
 namespace NereusSDR {
 
 // From Longpath src/gui/widgets/BandwidthFilterPane.h:61 [@551576e3]
-class BandwidthFilterPane : public QWidget
+class NEREUS_GUI_EXPORT BandwidthFilterPane : public QWidget
 {
     Q_OBJECT
 
@@ -131,7 +145,7 @@ public:
 
     // Beschriftung links oben, „RX1" / „RX2".
     void setLabel(const QString& text);
-    QString label() const { return m_label; }
+    QString label() const { return traceLabel(); }
 
     // Die Farbe dieses Empfaengers. In der Vorlage ist RX1 blau und
     // RX2 gruen — man vergleicht sie, ohne die Beschriftung zu lesen.
@@ -140,6 +154,12 @@ public:
     // Wo der Empfaenger steht. Die Achse wird darum herum gezeichnet.
     void setVfoFrequency(double hz);
     double vfoFrequency() const { return m_vfoHz; }
+    // NereusSDR (R-CW-24): where filter offset 0 lies from the VFO, in Hz:
+    // SliceModel::cwShiftHz(), minus the pitch in CWU, plus it in CWL, 0 in
+    // every other mode. The axis and VFO line stay on the dial, and the
+    // filter numbers in and out of the pane stay baseband.
+    void setPassbandOffset(int hz);
+    int  passbandOffset() const { return m_passbandOffsetHz; }
     int    spanHz() const { return m_spanHz; }
     /// Die geglaettete Kurve. Nur fuer Pruefungen: die Glaettung ist
     /// das, was der Bediener als "ruhig" oder "verzoegert" erlebt, und
@@ -148,8 +168,11 @@ public:
 
     // Wie viel Band die Flaeche zeigt. Die Vorlage zeigt rund 10 kHz.
     void setSpan(int hz);
-    void setMiniTrace(const QVector<float>& bins, double centreHz, double spanHz);
+    void setMiniTrace(const QVector<float>& bins, double centreHz, double spanHz, bool transmit = false);
     void setResponse(const QVector<double>& db, double startHz, double stepHz);
+    const QVector<float>& displayedTraceForTest() const { return m_displayTrace; }
+    const QVector<float>& averageForTest() const { return m_avgLine; }
+    bool movingForTest() const { return m_frameTimer.isActive(); }
     bool hasMiniTrace() const { return m_hasMiniTrace; }
     bool showResponse() const { return m_showResponse; }
     void setShowResponse(bool on) { m_showResponse = on; }
@@ -175,7 +198,9 @@ public:
     /// ob die Kante an der richtigen Stelle sitzt. AetherSDR hat das
     /// nicht — sein FilterPassbandWidget ist ein reiner Kanteneditor.
     /// Nachgesehen, bevor gebaut wurde.
-    void setTrace(const QVector<float>& dbm);
+    // A zoomed pan may cover only a fraction of the filter's frequency axis.
+    void setTrace(const QVector<float>& dbm, double left = 0.0, double right = 1.0);
+    bool hasFreshMiniTrace() const;
 
     /// Die Wunschhoehe. Ohne sie richtete sich ein frisch abgeloestes
     /// Fenster nur nach der Mindesthoehe (84) und der 160-Punkte-
@@ -253,18 +278,34 @@ private:
 
     int    hzToX(int hz) const;
     int    xToHz(int x) const;
+    // NereusSDR: the x of a baseband filter frequency (setPassbandOffset).
+    int    passbandToX(int hz) const { return hzToX(hz + m_passbandOffsetHz); }
     QRect  plotRect() const;
 
     QString m_label{QStringLiteral("RX1")};
     QColor  m_accent;
     double  m_vfoHz{0.0};
+    int     m_passbandOffsetHz{0};
     bool m_hasMiniTrace{false};
+    bool m_miniTransmit{false};
+    QString traceLabel() const;
     bool m_showResponse{false};
     int m_sourceSlice{-1};
     QVector<double> m_response;
     double m_responseStart{0};
     double m_responseStep{0};
+    double m_traceLeft{0.0};
+    double m_traceRight{1.0};
     QVector<float> m_trace;
+    // A presentation copy only. No interpolated bin feeds the analyzer,
+    // the asymmetric attack/release filter, or the reference line.
+    QVector<float> m_displayTrace;
+    QTimer m_frameTimer;
+    QElapsedTimer m_stepClock;
+    QElapsedTimer m_lastTrace;
+    void advanceDisplay();
+    void requestTracePaint();
+    void advanceAverage();
     /// Traeger Mittelwert — die blasse Bezugslinie, siehe paintEvent.
     QVector<float> m_avgLine;
     int     m_spanHz{10000};
@@ -341,6 +382,7 @@ private:
         int scale{0};
         QImage::Format format{QImage::Format_Invalid};
         double vfoHz{0.0};
+        int passbandOffsetHz{0};
         int spanHz{0};
         int low{0};
         int high{0};
@@ -419,6 +461,7 @@ private:
         qreal dpr{0.0};
         quint64 colors{0};
         double vfoHz{0.0};
+        int passbandOffsetHz{0};
         int spanHz{0};
         int low{0};
         int high{0};
@@ -433,6 +476,7 @@ private:
         qreal dpr{0.0};
         quint64 colors{0};
         double vfoHz{0.0};
+        int passbandOffsetHz{0};
         int spanHz{0};
         int low{0};
         int high{0};

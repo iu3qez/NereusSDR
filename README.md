@@ -19,6 +19,7 @@ you: a local desktop, another computer, or your phone or tablet.
 | What you want to do | Where to go |
 | --- | --- |
 | Install the desktop console and connect your radio | [Downloads](https://github.com/boydsoftprez/NereusSDR/releases) and [desktop setup](https://nereussdr.com/manual/01-desktop-connect.html) |
+| Upgrade from 2026.12.1 | [2026.12.2 upgrade checklist](docs/guides/upgrading-to-2026.12.2.md). Update both ends and check your RADE transmit choice. |
 | Upgrade from 2026.12.0 | [2026.12.1 upgrade checklist](docs/guides/upgrading-to-2026.12.1.md). Check your listening level and update the Core and desktop together. |
 | Upgrade from 2026.11.0 | [Release notes](CHANGELOG.md). Update the Core and desktop together. |
 | Upgrade from 2026.10.1 | [2026.11.0 upgrade note](https://nereussdr.com/guides/upgrading-to-2026.11.0.html), [release notes](CHANGELOG.md) and [bench checklist](docs/guides/bench-2026.11.0.md) |
@@ -36,11 +37,29 @@ together, from the first connection to shared stations, digital modes and
 accessories. Join Discord for questions and discussion; use GitHub Issues
 for bug reports and feature requests that need tracking.
 
-## Unreleased
+## What's new in 2026.12.2
 
+- **Find a FreeDV station.** On desktop, **RADE Auto** checks V1 and V2
+  on both sidebands at the same dial frequency. Check **Transmit** before
+  replying. **Match TX** copies the detected mode while locked.
+- **Follow Roundtable.** The desktop Live desk keeps the current speaker
+  in view. Messages stay read between launches. **Clear** affects only
+  that computer.
+- **Set your recording level.** Open **Voice keyer** and adjust **Record
+  level** before recording a new message. Live microphone gain stays put.
+- **Fit your desk.** Use **Fit to dock** or group applets into tabs.
+  Right-click an ANAN multi meter to choose the signal source and readouts.
+- **Use your logger.** Selecting a spot sends its callsign and receive
+  frequency to compatible TCI loggers.
 - **Desktop tuning.** Small frequency changes now use a smooth audio transition
   to reduce clicks. During rapid tuning, Roundtable refreshes **Earlier Turns**
   once you stop turning the dial.
+
+**Current desktop and Core release is 2026.12.2.** Get the packages from
+[GitHub Releases](https://github.com/boydsoftprez/NereusSDR/releases).
+Update both ends together. See the [release notes](CHANGELOG.md) for
+compatibility details. iPhone and iPad builds arrive separately through
+[TestFlight](https://testflight.apple.com/join/61K3p3xn).
 
 ## What's new in 2026.12.1
 
@@ -58,13 +77,6 @@ for bug reports and feature requests that need tracking.
   meter reads the tuner on Windows, macOS and Linux. The
   [equipment checks](docs/guides/upgrading-to-2026.12.1.md) explain how
   to compare readings and outputs on real hardware.
-
-**Current desktop and Core release is 2026.12.1.** Get the packages from
-[GitHub Releases](https://github.com/boydsoftprez/NereusSDR/releases).
-Update both ends together. Start at low volume because a new receiver can
-sound louder. See the [release notes](CHANGELOG.md) for test limits.
-For iPhone and iPad, get build 10837 or later through
-[TestFlight](https://testflight.apple.com/join/61K3p3xn).
 
 ## What's new in 2026.12.0
 
@@ -396,6 +408,8 @@ if you want to host the remote-access service yourself.
 The panadapter **B** button toggles band zoom and the band-plan tuning limit.
 The local receiver selects a sample rate to cover the band and follows tuning
 when the band exceeds the widest available rate. B mode is remembered per band and restored when the receiver reconnects, including after a restart or model change.
+On a local receiver, **B** fits the new band without briefly requesting Alex
+filter bypass when the sample rate drops. You can leave **Extended View** enabled.
 With B off, manual zoom-out selects the highest supported receive sample rate.
 With **Limit Tuning to Band Plan Edges** enabled, CTUN also keeps VFO
 tuning inside the current receiver window. See [the receive guide](docs/manual/03-receive.md).
@@ -408,10 +422,20 @@ tuning inside the current receiver window. See [the receive guide](docs/manual/0
   CTUN and per-band settings keep each receiver easy to follow. The native
   3D spectrum/waterfall adds depth and history; the transmit receiver has
   its own spectrum and waterfall settings.
-- **Receive DSP.** WDSP 2.10 brings the processing engine forward. NNR offers
-  Standard and Premium station-owned models, with per-radio and per-receiver
-  tuning and a Models manager. AGC, noise reduction, squelch and other DSP
-  controls remain available alongside Core-owned Diversity on eligible receivers.
+- **Receive DSP.** WDSP 2.2.0 offers four NNR models with per-radio and
+  per-receiver tuning. Voice Standard is the default. The Models manager
+  accepts station files for Voice Standard and Voice Premium. CW Standard
+  and CW Premium are bundled. Choose a model while in CWU or CWL to save
+  the CW selection. Other modes share a separate selection. Upgrading keeps
+  the current choice for both until you change it.
+- **Diversity.** Open **Tools → Diversity** and enable the synchronized
+  receiver pair. Select **Auto null broadband noise** on the station desktop
+  or on a paired desktop controlling the slice. Remote use requires an
+  updated Core and client. WDSP estimates interference shared by the
+  antennas outside the tuned passband. Wait for **Nulling** to confirm
+  acquisition. Clear the checkbox to resume manual phase and gain.
+  Moving or disabling Diversity or changing controllers resets auto null.
+  The single-ADC ANAN-G2E cannot supply the two independent inputs.
 - **Transmit audio.** Microphone profiles carry Graphic and Parametric EQ,
   5/10/18-band curves, CFC and the rest of the transmit processing chain.
   Native graph editors provide exact entry, frequency/width handles, shared
@@ -440,7 +464,7 @@ tuning inside the current receiver window. See [the receive guide](docs/manual/0
 - **Hot keys, knobs and MIDI.** Default keyboard keys tune, change band,
   mode and filter, and key the radio, with rebinding in Setup. MIDI
   controllers, USB knobs and Stream Deck, Ulanzi and StreamController
-  plugins use the same actions. The keyboard keys are built and ready for a
+  plugins use the same actions. Andromeda Band Shift follows the band buttons even when band-plan tuning limits are active; long mode and filter presses open selection menus. The keyboard keys are built and ready for a
   hardware run; the knobs, MIDI and deck plugins have been tried only with
   simulated input and are untested on real devices.
 - **Audio and digital applications.** Choose receiver mixes, station and

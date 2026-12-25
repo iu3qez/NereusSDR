@@ -1,5 +1,13 @@
 // no-port-check: NereusSDR-original atomic layout transactions; no radio/model access.
 // Modification history (NereusSDR):
+//   2026-12-17 - popOutOntoCanvasDraft: on a Blank Canvas, an applet opened
+//                 from the hidden Main Panel pops out alone, Place Free,
+//                 instead of bringing the whole Main Panel over the canvas.
+//                 Brian Sutton (W4KZO), AI-assisted via Anthropic Claude Code.
+//   2026-12-16 - ANAN insets, RX and TX modes, peak hold and face choices.
+//                 J.J. Boyd (KG4VCF), AI-assisted via OpenAI Codex.
+//   2026-12-13 - Per-meter ANAN menu and focused settings.
+//                 J.J. Boyd (KG4VCF), AI-assisted via OpenAI Codex.
 //   2026-12-05 - On a Blank Canvas, items returned to a hidden container
 //                 leave it hidden. J.J. Boyd (KG4VCF), AI-assisted via
 //                 Anthropic Claude Code.
@@ -25,6 +33,9 @@
 #include "ContainerDocumentCodec.h"
 #include "ContainerContentRegistry.h"
 #include "gui/meters/MeterItem.h"
+#include "gui/meters/MeterPoller.h"
+#include "gui/meters/presets/AnanDialOptions.h"
+#include <QJsonArray>
 #include <memory>
 #include <cmath>
 #include <QUuid>
@@ -70,6 +81,31 @@ void remember(ContentEntry& entry, const ContainerDocument& source, int index)
     entry.returnLocation = ReturnLocation{
         source.id, index > 0 ? source.contents[index - 1].id : QString(),
         index + 1 < source.contents.size() ? source.contents[index + 1].id : QString(), extensions};
+}
+// A pop-out shell holding the entry at `index` of `source`, which remembers
+// where it came from. Not yet given a place, nor taken out of `source`.
+ContainerDocument shellFor(const ContainerDocument& source, int index, DockMode mode)
+{
+    auto entry = source.contents[index];
+    remember(entry, source, index);
+    ContainerDocument shell;
+    shell.id = newId();
+    shell.name = entry.name;
+    shell.layout = ContentLayout::VerticalStack;
+    shell.dockMode = mode;
+    shell.popOutShell = true;
+    shell.autoHeight = true;
+    // Preserve effective source defaults for inherited entries without changing
+    // their explicit/inherited context choice. Ordinary Move still inherits its
+    // destination; a newly created shell begins with its source's defaults.
+    for (const QString& axis :
+         {QStringLiteral("sessionId"), QStringLiteral("sliceId"), QStringLiteral("rxSource")}) {
+        if (source.config.contains(axis)) {
+            shell.config[axis] = source.config[axis];
+        }
+    }
+    shell.contents = {entry};
+    return shell;
 }
 // Stable neighbor evidence forms a small precedence graph. Survivors are a hard
 // chain, return links precede historical live anchors, and stale cycles relax
@@ -357,25 +393,7 @@ ArrangeResult ContainerArrangeController::popOut(const QString& id)
     if (d.containers[source].locked) {
         return failure(tr("Arrangement is locked"));
     }
-    auto entry = d.containers[source].contents[index];
-    remember(entry, d.containers[source], index);
-    ContainerDocument shell;
-    shell.id = newId();
-    shell.name = entry.name;
-    shell.layout = ContentLayout::VerticalStack;
-    shell.dockMode = DockMode::Floating;
-    shell.popOutShell = true;
-    shell.autoHeight = true;
-    // Preserve effective source defaults for inherited entries without changing
-    // their explicit/inherited context choice. Ordinary Move still inherits its
-    // destination; a newly created shell begins with its source's defaults.
-    for (const QString& axis :
-         {QStringLiteral("sessionId"), QStringLiteral("sliceId"), QStringLiteral("rxSource")}) {
-        if (d.containers[source].config.contains(axis)) {
-            shell.config[axis] = d.containers[source].config[axis];
-        }
-    }
-    shell.contents = {entry};
+    ContainerDocument shell = shellFor(d.containers[source], index, DockMode::Floating);
     // The shell's usual spot, or the next one down and right when another
     // container already has it.
     constexpr QRect kPopOutShellRect(140, 140, 360, 300);
@@ -387,6 +405,29 @@ ArrangeResult ContainerArrangeController::popOut(const QString& id)
     d.containers[source].contents.removeAt(index);
     d.containers.append(shell);
     return commit(d);
+}
+ArrangeResult ContainerArrangeController::popOutOntoCanvasDraft(WorkspaceDocument& d,
+                                                                const QString& id) const
+{
+    const auto [source, index] = locate(d, id);
+    if (source < 0) {
+        return failure(tr("Entry is unavailable"));
+    }
+    if (d.containers[source].locked) {
+        return failure(tr("Arrangement is locked"));
+    }
+    // Place Free, the Blank Canvas default for a new container (W4KZO
+    // 2026-12-05), at the usual pop-out shell size.
+    constexpr QSize kCanvasShellSize(360, 300);
+    ContainerDocument shell = shellFor(d.containers[source], index, DockMode::OverlayDocked);
+    shell.geometry = QRect(QPoint(), kCanvasShellSize);
+    const QString shellId = shell.id;
+    d.containers[source].contents.removeAt(index);
+    d.containers.append(shell);
+    if (m_manager) {
+        m_manager->placeNewCanvasPanel(d, shellId);
+    }
+    return {true, {}};
 }
 ArrangeResult ContainerArrangeController::returnBatch(WorkspaceDocument& d, int source,
                                                       const QVector<ContentEntry>& entries)
@@ -473,6 +514,23 @@ ArrangeResult ContainerArrangeController::setEntryVisible(const QString& id, boo
     }
     return commit(d);
 }
+ArrangeResult ContainerArrangeController::setStackOption(const QString& id, const QString& key, bool enabled)
+{
+    auto document = m_store.snapshot();
+    for (auto& container : document.containers) {
+        if (container.id != id) { continue; }
+        const bool fit = key == "autoFit";
+        if (container.locked || container.layout != ContentLayout::VerticalStack
+            || (fit ? container.dockMode != DockMode::PanelDocked : key != "tabbedApplets")) {
+            return failure(tr("This layout option is unavailable"));
+        }
+        if (enabled == fit) { container.extensions.remove(key); }
+        else { container.extensions.insert(key, enabled); }
+        return commit(document);
+    }
+    return failure(tr("Container is unavailable"));
+}
+
 ArrangeResult ContainerArrangeController::setEntryConfig(const QString& id, const QJsonObject& config)
 {
     auto d = m_store.snapshot();
@@ -486,6 +544,62 @@ ArrangeResult ContainerArrangeController::setEntryConfig(const QString& id, cons
     d.containers[source].contents[index].config = config;
     return commit(d);
 }
+// Patch the current document by ID. The on-screen item has projected geometry
+// and can disappear in the middle of a menu, so never serialize it back here.
+ArrangeResult ContainerArrangeController::setAnanOption(const QString& id, const QString& key,
+                                                        const QJsonValue& value)
+{
+    auto document = m_store.snapshot();
+    const auto [source, index] = locate(document, id);
+    if (source < 0) { return failure(tr("Meter is unavailable")); }
+    auto& entry = document.containers[source].contents[index];
+    if (entry.typeId != "meter.ananMulti") { return failure(tr("Meter changed")); }
+    auto properties = entry.config.value("properties").toObject();
+    // Instantaneous Signal and Signal Peak read the same source. Save
+    // both the binding and the presentation choice in one transaction.
+    const bool peak = key == "signalPeak";
+    const QString field = peak ? QStringLiteral("bindingId") : key;
+    if (field == "bindingId") {
+        const int binding = value.toInt(-1);
+        if (peak && binding != MeterBinding::SignalPeak) { return failure(tr("Unknown peak source")); }
+        properties["signalPeak"] = peak;
+        if (binding != MeterBinding::SignalAvg && binding != MeterBinding::SignalPeak
+            && binding != MeterBinding::SignalMaxBin) {
+            return failure(tr("Unknown signal source"));
+        }
+        // Context takes precedence over the channel on imported meters.
+        const auto variable = entry.context.value("mmioVariable").toString();
+        if (!QUuid(entry.context.value("mmioGuid").toString()).isNull()
+            && !variable.isEmpty() && variable != "--DEFAULT--") {
+            return failure(tr("Change the MMIO source in Meter settings"));
+        }
+        if (entry.context.contains(field)) { entry.context[field] = value; }
+        auto channels = properties.value("channels").toArray();
+        if (!channels.isEmpty()) {
+            auto signal = channels.first().toObject();
+            signal[field] = value;
+            channels[0] = signal;
+            properties["channels"] = channels;
+        }
+    } else if (key == "displayGroup") {
+        if (value.toInt(-1) < 0 || value.toInt() > 4) { return failure(tr("Unknown TX group")); }
+    } else if (key == "txInset") {
+        if (!AnanDial::txChoice(value.toInt(-1))) { return failure(tr("Unknown TX reading")); }
+        properties["showInsets"] = true;
+    } else if (key == "peakDecay") {
+        if (!AnanDial::validDecay(value.toInt())) { return failure(tr("Unknown peak decay")); }
+    } else if (key == "dialTheme") {
+        const int theme = value.toInt(-3);
+        if (!AnanDial::validTheme(theme)) { return failure(tr("Unknown meter face")); }
+    } else if ((key != "smoothNeedles" && key != "showReadout" && key != "showInsets"
+                && key != "rxPeakHold") || !value.isBool()) {
+        return failure(tr("Unknown meter option"));
+    }
+    properties[field] = value;
+    entry.config["properties"] = properties;
+    return commit(document);
+}
+
 ArrangeResult ContainerArrangeController::closeContainer(const QString& id)
 {
     auto d = m_store.snapshot();
