@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Modification history (NereusSDR):
+//   2026-12-23 - Break-in, QSK, CW speed, APF, RIT, XIT, filter and CW mode
+//                actions. Simo (IU3QEZ), AI-assisted via Anthropic Claude Code.
 //   2026-11-05 - J.J. Boyd (KG4VCF), hot keys plan Task 3.
 //                AI-assisted implementation via Anthropic Claude Code.
 //   2026-11-05 - J.J. Boyd (KG4VCF), hot keys plan Task 4: the transmit keys.
@@ -30,8 +32,10 @@
 #include "core/LogCategories.h"
 #include "core/MoxController.h"
 #include "core/WdspTypes.h"
+#include "core/hotkeys/HotKeyActionList.h"
 #include "core/safety/TxRefusal.h"
 #include "core/session/IStationLink.h"
+#include "core/session/StationCapabilities.h"
 #include "core/session/RemoteTransmitClient.h"
 #include "core/session/StationClient.h"
 #include "gui/DesktopStationController.h"
@@ -53,6 +57,7 @@
 #include "models/FilterPresetStore.h"
 #include "models/RadioModel.h"
 #include "models/SliceModel.h"
+#include "models/TransmitModel.h"
 #include "models/recordings/RecordingsAccess.h"
 
 #include <QApplication>
@@ -83,6 +88,97 @@ constexpr double kZoomInFactor = 1.0 / 1.5;
 // A filter matches a preset within this many Hz per edge, as the RX applet's
 // buttons light (RxApplet::updateFilterButtons).
 constexpr int kPresetMatchHz = 50;
+
+// RIT and XIT move this much a step, as Thetis's MIDI wheel does
+// (Midi2CatCommands.cs:338, 345 [v2.10.3.15]).
+constexpr int kRitStepHz = 10;
+
+// From Thetis Midi2CatCommands.cs:548 [v2.10.3.15] (FilterBandwidth):
+//   FilterBW = FilterBW + 50;
+constexpr int kFilterWidthStepHz = 50;
+// From Thetis Midi2CatCommands.cs:4312-4319 [v2.10.3.15] (FilterHigh, FilterLow):
+// 20 Hz in the narrow modes, 50 in the others.
+constexpr int kFilterEdgeNarrowStepHz = 20;
+constexpr int kFilterEdgeStepHz = 50;
+// ConstrainFilter's least width, console.cs:35293 [v2.10.3.15] ("10 step minimum").
+constexpr int kLeastFilterWidthHz = 10;
+
+int filterEdgeStepHz(DSPMode mode)
+{
+    const bool narrow = mode == DSPMode::CWL || mode == DSPMode::CWU || mode == DSPMode::DIGL
+        || mode == DSPMode::DIGU;
+    return narrow ? kFilterEdgeNarrowStepHz : kFilterEdgeStepHz;
+}
+
+// One width step, keeping what Thetis's width slider keeps: the inner edge on
+// LSB and USB, the centre in the other modes, where AM, SAM, FM and DSB move
+// each side by the step (console.cs:35321-35348 [v2.10.3.15]).
+void stepFilterWidth(SliceModel* slice, int direction)
+{
+    const int low = slice->filterLow();
+    const int high = slice->filterHigh();
+    const DSPMode mode = slice->dspMode();
+    if (mode == DSPMode::LSB) {
+        slice->setFilter(std::min(low - direction * kFilterWidthStepHz, high - kLeastFilterWidthHz), high);
+        return;
+    }
+    if (mode == DSPMode::USB) {
+        slice->setFilter(low, std::max(high + direction * kFilterWidthStepHz, low + kLeastFilterWidthHz));
+        return;
+    }
+    const bool twoSided = mode == DSPMode::AM || mode == DSPMode::SAM || mode == DSPMode::FM
+        || mode == DSPMode::DSB;
+    const int change = direction * (twoSided ? 2 : 1) * kFilterWidthStepHz;
+    const int width = std::max(high - low + change, kLeastFilterWidthHz);
+    const int newLow = (low + high) / 2 - width / 2;
+    slice->setFilter(newLow, newLow + width);
+}
+
+// The new slice actions of one step. False when `id` is none of them.
+bool runSliceStep(const QString& id, SliceModel* slice)
+{
+    using namespace ControlRanges;
+    const int up = id.endsWith(QLatin1String(".down")) ? -1 : 1;
+    if (id == QLatin1String("rit.up") || id == QLatin1String("rit.down")) {
+        slice->setRitHz(slice->ritHz() + up * kRitStepHz);
+    } else if (id == QLatin1String("rit.clear")) {
+        slice->setRitHz(0);
+    } else if (id == QLatin1String("xit.up") || id == QLatin1String("xit.down")) {
+        slice->setXitHz(slice->xitHz() + up * kRitStepHz);
+    } else if (id == QLatin1String("xit.clear")) {
+        slice->setXitHz(0);
+    } else if (id == QLatin1String("apf.toggle")) {
+        slice->setApfEnabled(!slice->apfEnabled());
+    } else if (id == QLatin1String("apf.type.next")) {
+        slice->setApfType((slice->apfType() + 1) % static_cast<int>(kApfTypeNames.size()));
+    } else if (id.startsWith(QLatin1String("apf.tune."))) {
+        slice->setApfTuneHz(slice->apfTuneHz() + up * kApfTuneStepHz);
+    } else if (id.startsWith(QLatin1String("apf.width."))) {
+        slice->setApfBandwidthHz(slice->apfBandwidthHz() + up * kApfBandwidthStepHz);
+    } else if (id.startsWith(QLatin1String("apf.gain."))) {
+        slice->setApfGain(slice->apfGain() + up * kApfGainStep);
+    } else if (id == QLatin1String("filter.wider")) {
+        stepFilterWidth(slice, 1);
+    } else if (id == QLatin1String("filter.narrower")) {
+        stepFilterWidth(slice, -1);
+    } else if (id.startsWith(QLatin1String("filter.shift."))) {
+        const int step = up * filterEdgeStepHz(slice->dspMode());
+        slice->shiftFilter(slice->filterLow() + step, slice->filterHigh() + step);
+    } else if (id.startsWith(QLatin1String("filter.high."))) {
+        const int high = slice->filterHigh() + up * filterEdgeStepHz(slice->dspMode());
+        slice->setFilter(slice->filterLow(), std::max(high, slice->filterLow() + kLeastFilterWidthHz));
+    } else if (id.startsWith(QLatin1String("filter.low."))) {
+        const int low = slice->filterLow() + up * filterEdgeStepHz(slice->dspMode());
+        slice->setFilter(std::min(low, slice->filterHigh() - kLeastFilterWidthHz), slice->filterHigh());
+    } else if (id == QLatin1String("mode.cwl")) {
+        slice->setDspMode(DSPMode::CWL);
+    } else if (id == QLatin1String("mode.cwu")) {
+        slice->setDspMode(DSPMode::CWU);
+    } else {
+        return false;
+    }
+    return true;
+}
 
 // The RX applet's mode list and order (RxApplet.cpp, m_modeCombo).
 constexpr std::array<DSPMode, 15> kModeWalk = {
@@ -314,7 +410,7 @@ void MainWindowHotKeyTargets::runSliceAction(const QString& id, SliceModel* slic
         walkBand(slice, 1);
     } else if (id == QLatin1String("band.previous")) {
         walkBand(slice, -1);
-    } else {
+    } else if (!runSliceStep(id, slice)) {
         qCWarning(lcHotKeys) << "No slice action for:" << id;
     }
 }
@@ -324,7 +420,9 @@ void MainWindowHotKeyTargets::runWindowAction(const QString& id)
     if (m_window->m_shuttingDown) {
         return;
     }
-    if (id == QLatin1String("slice.next")) {
+    if (HotKeyActionList::isCwSetting(id)) {
+        runCwSetting(id);
+    } else if (id == QLatin1String("slice.next")) {
         selectNextSlice();
     } else if (id == QLatin1String("zoom.in") || id == QLatin1String("zoom.out")) {
         if (SpectrumWidget* const spectrum = zoomTarget(QApplication::activeWindow())) {
@@ -335,8 +433,43 @@ void MainWindowHotKeyTargets::runWindowAction(const QString& id)
     }
 }
 
+void MainWindowHotKeyTargets::runCwSetting(const QString& id)
+{
+    RadioModel* const model = m_window->m_radioModel;
+    if (model == nullptr) {
+        return;
+    }
+    TransmitModel& tx = model->transmitModel();
+    if (id.startsWith(QLatin1String("cw.speed."))) {
+        // The setter keeps 1 to 60 WPM.
+        tx.setCwKeyerSpeed(tx.cwKeyerSpeed() + (id.endsWith(QLatin1String(".down")) ? -1 : 1));
+        return;
+    }
+    const int off = static_cast<int>(CwBreakInMode::Off);
+    const int semi = static_cast<int>(CwBreakInMode::Semi);
+    const int qsk = static_cast<int>(CwBreakInMode::Qsk);
+    // From Thetis Midi2CatCommands.cs:2821-2865 [v2.10.3.15] over ZZCB and ZZQK:
+    // break-in turns Semi and QSK off, and Off to Semi; QSK goes to Semi, and
+    // anything else to QSK.
+    const int wanted = id == QLatin1String("cw.qsk") ? (tx.cwBreakInMode() == qsk ? semi : qsk)
+                                                     : (tx.cwBreakInMode() == off ? semi : off);
+    // Only the Core knows what its radio can do; it falls back on its own.
+    const CwKeyerController* const keyer = model->ownsLocalDsp() ? model->cwKeyerController() : nullptr;
+    const QString refusal = keyer == nullptr || wanted == off ? QString()
+        : wanted == qsk ? keyer->qskUnavailableReason() : keyer->semiUnavailableReason();
+    if (!refusal.isEmpty()) {
+        toast(refusal);
+        return;
+    }
+    tx.setCwBreakInMode(wanted);
+}
+
 QString MainWindowHotKeyTargets::unavailableReason(const QString& id) const
 {
+    // The CW settings' own gate in a remote window (PhoneCwApplet's).
+    if (HotKeyActionList::isCwSetting(id)) {
+        return m_window->transmitSettingsReason(kTransmitSettingsCwVersion);
+    }
     // Stop with nothing to stop does nothing, so Escape says nothing either.
     if (id == QLatin1String("voice.stop")) {
         return {};
@@ -424,6 +557,14 @@ bool MainWindowHotKeyTargets::transmitOn(const QString& id) const
 {
     if (id == QLatin1String("tx.hold")) {
         return m_window->m_hotKeyDispatcher && m_window->m_hotKeyDispatcher->transmitHoldOn();
+    }
+    if (HotKeyActionList::isCwSetting(id)) {
+        if (m_window->m_radioModel == nullptr) {
+            return false;
+        }
+        const int mode = m_window->m_radioModel->transmitModel().cwBreakInMode();
+        return id == QLatin1String("cw.qsk") ? mode == static_cast<int>(CwBreakInMode::Qsk)
+                                             : mode != static_cast<int>(CwBreakInMode::Off);
     }
     if (!m_window->m_containerButtons) {
         return false;
