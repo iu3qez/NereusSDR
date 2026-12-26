@@ -311,7 +311,8 @@ private slots:
         s->stop();
         QTRY_VERIFY(!f.model.isTune());
 
-        QCOMPARE(slice->frequency(), freqBefore);
+        // The restore waits for the unkey and polls for it.
+        QTRY_COMPARE(slice->frequency(), freqBefore);
         QCOMPARE(slice->dspMode(), modeBefore);
         QVERIFY(slice->xitEnabled());
         QCOMPARE(slice->xitHz(), 250);
@@ -336,7 +337,8 @@ private slots:
         QCOMPARE(slice->dspMode(), DSPMode::USB);
         s->stop();
         QTRY_VERIFY(!f.model.isTune());
-        QCOMPARE(slice->dspMode(), DSPMode::LSB);
+        // The restore waits for the unkey and polls for it.
+        QTRY_COMPARE(slice->dspMode(), DSPMode::LSB);
     }
 
     void pureSignalIsOffDuringAndBackAfter()
