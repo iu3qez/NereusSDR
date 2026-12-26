@@ -9,6 +9,7 @@
 // =================================================================
 #include "gui/setup/ActionSearchCombo.h"
 
+#include "gui/StyleConstants.h"
 #include "gui/setup/HotKeySetupCommon.h"
 
 #include <QApplication>
@@ -54,7 +55,9 @@ void ActionSearchCombo::buildPopup()
 {
     m_popup = new QFrame(this, Qt::Popup);
     m_popup->setObjectName(QStringLiteral("actionSearchPopup"));
-    m_popup->setFrameShape(QFrame::StyledPanel);
+    // Its own colours: the style's frame draws a light edge on a dark window.
+    m_popup->setStyleSheet(QStringLiteral("QFrame#actionSearchPopup { background: %1; border: 1px solid %2; }")
+                               .arg(QLatin1String(Style::kPanelBg), QLatin1String(Style::kOverlayBorder)));
     auto* const layout = new QVBoxLayout(m_popup);
     layout->setContentsMargins(4, 4, 4, 4);
     layout->setSpacing(4);
