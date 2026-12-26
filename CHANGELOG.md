@@ -15,6 +15,15 @@
 - The PureSignal applet and bench show when low TX peaks are holding up
   recalibration. The existing correction stays applied.
 
+### CW audio peak filter
+
+- **Choose the APF's type, bandwidth and gain** in **File > Settings... > DSP >
+  CW** or, in CW with APF on, in the VFO flag's DSP tab: Double Pole, Matched,
+  Gaussian or Bi-Quad, 10 to 150 Hz, 0 to 10 dB, saved per slice. New default:
+  Gaussian, 150 Hz. Tune now spans +-250 Hz.
+- **Fixed: the APF's width changed with the pitch and tune**, because it always
+  asked for 600 Hz, more than the bi-quad can give at a CW pitch.
+
 ## [2026.12.2] - 2026-12-19
 
 Update the desktop and Core together. See the
@@ -136,6 +145,18 @@ The mobile app updates separately from the desktop and Core.
   hide a mention from another caller.
 - **RX Passband** on iPhone and iPad lets you hide the passband on that
   display when the connected Core offers the control.
+
+### CW from controllers and CAT
+
+- **Switch break-in and QSK, and set the CW speed**, from a key, a MIDI
+  controller or a deck. New actions also cover the peak filter, RIT, XIT, the
+  filter's width, shift and edges, and CWL and CWU. None has a default key.
+- **More actions for controllers**: each band and mode, NR1 to NR4, NB1, NB2,
+  SNB, AGC, squelch, binaural, balance, CTUN and 100 kHz steps.
+- **Search the action lists** on the MIDI, Knobs and front panel pages: open a
+  list and type part of a name.
+- **CAT** answers `ZZAA`, `ZZAB` and `ZZAY` (peak filter gain, bandwidth and
+  type) and `ZZCM` (the radio's sidetone).
 
 ### PA gain calibration
 
