@@ -41,6 +41,21 @@
 //   2026-10-21 - kAnanG2eRow comment: the 100 W hold is at full drive and
 //                the 53.0 dB figure is bench-checked on 20 m only. J.J.
 //                Boyd (KG4VCF), AI-assisted via Anthropic Claude Code.
+//   2026-12-09 - ANVELINAPRO3 gets its own row and a default drive-step
+//                adjust table (defaultPaAdjustForBand), from one bench
+//                Anvelina PRO III 100 W calibrated by the PA gain
+//                calibration into a dummy load. Deliberate divergence from
+//                Thetis, which gives it the ANAN7000D row and no adjusts.
+//                Simo (IU3QEZ), AI-assisted via Anthropic Claude Code.
+//   2026-12-13 - The ANVELINAPRO3 default adjusts are gone: each came from
+//                one reading corrected at 1 dB per dB, so a low setting
+//                could give more power than a high one. The base gains stay.
+//                Simo (IU3QEZ), AI-assisted via Anthropic Claude Code.
+//   2026-12-13 - ANVELINAPRO3: new gains and default adjusts
+//                (defaultPaAdjustForBand) for 80, 60, 40 and 30 m, from the
+//                low-to-high PA gain calibration, which keys each step until
+//                it reads right. Simo (IU3QEZ), AI-assisted via Anthropic
+//                Claude Code.
 // =================================================================
 
 // --- From clsHardwareSpecific.cs (Thetis v2.10.3.13) ---
@@ -244,6 +259,31 @@ constexpr HfRow kAnan7000dRow = {
     50.9f, 50.5f, 47.0f, 47.9f, 46.5f, 44.6f
 };
 
+// ANVELINAPRO3 row. NereusSDR-specific divergence: Thetis gives the
+// Anvelina PRO III the ANAN7000D row above. These are the base gains of one
+// bench Anvelina PRO III 100 W (IU3QEZ), measured by the PA gain calibration
+// (PaGainCalibrationRun). 80, 60, 40 and 30 m: 2026-12-13, low to high power,
+// with the operator's antenna. 160 m and 20 m to 10 m: 2026-12-09, into a
+// dummy load (the "Anvelina Ok" profile). 6 m was not calibrated, so it
+// keeps the ANAN7000D row's 44.6 dB. Another unit may differ; run a
+// calibration.
+constexpr HfRow kAnvelinaPro3Row = {
+    46.3f, 50.6f, 50.0f, 49.4f, 48.7f,
+    47.6f, 47.1f, 44.7f, 46.0f, 44.4f, 44.6f
+};
+
+// The drive-step adjusts (dB, 10 .. 90 W) of the same unit on the bands
+// calibrated on 2026-12-13, 80 m to 30 m; they belong to the gains above. A
+// positive adjust lowers the effective gain at that step
+// (PaProfile::getGainForBand), which raises the drive. Every other band
+// has 0: its low steps give less than their watts until it is calibrated.
+constexpr float kAnvelinaPro3Adjust[4][9] = {
+    {4.6f, 2.9f, 1.8f, 1.4f, 1.1f,  0.8f,  0.5f,  0.3f,  0.1f},  // 80 m
+    {4.5f, 2.8f, 1.9f, 1.1f, 0.8f,  0.5f,  0.4f,  0.1f,  0.1f},  // 60 m
+    {4.0f, 2.2f, 1.2f, 0.6f, 0.3f, -0.1f, -0.1f, -0.2f, -0.1f},  // 40 m
+    {4.6f, 2.6f, 1.9f, 1.3f, 0.9f,  0.4f,  0.4f,  0.2f,  0.1f},  // 30 m
+};
+
 // ANAN_G2E row. NereusSDR-specific divergence: Thetis gives the G2E the
 // ANAN7000D row above, which overdrives this radio. A bench G2E (20 m, an
 // external wattmeter) made 111 W at a 50 W target and 166 W at full drive
@@ -404,12 +444,16 @@ float defaultPaGainsForBand(HPSDRModel model, Band band) noexcept {
         // ANAN7000D / ANAN_G2 / ANVELINAPRO3 / REDPITAYA shared row.
         // From Thetis clsHardwareSpecific.cs:698-713 [v2.10.3.15].
         // Thetis lists ANAN_G2E in this group too (//N1GP G2E added);
-        // NereusSDR moves it to its own case below (see kAnanG2eRow).
+        // NereusSDR moves it to its own case below (see kAnanG2eRow), and
+        // ANVELINAPRO3 to its own bench row (see kAnvelinaPro3Row).
         case HPSDRModel::ANAN7000D:
         case HPSDRModel::ANAN_G2:
-        case HPSDRModel::ANVELINAPRO3:
         case HPSDRModel::REDPITAYA:
             return lookupHfBand(kAnan7000dRow, band);
+
+        // ANVELINAPRO3 — own bench row (NereusSDR divergence).
+        case HPSDRModel::ANVELINAPRO3:
+            return lookupHfBand(kAnvelinaPro3Row, band);
 
         // ANAN_G2E — own row at piHPSDR's 53.0 dB (NereusSDR divergence).
         // Thetis case label at clsHardwareSpecific.cs:699 [v2.10.3.15].
@@ -473,6 +517,21 @@ float defaultPaGainsForBand(HPSDRModel model, Band band) noexcept {
 // Hermes row by delegating to defaultPaGainsForBand(HPSDRModel::FIRST, band).
 float bypassPaGainsForBand(Band band) noexcept {
     return defaultPaGainsForBand(HPSDRModel::FIRST, band);
+}
+
+// --- defaultPaAdjustForBand -------------------------------------------------
+//
+// NereusSDR-original: Thetis's factory profiles have no drive-step adjusts
+// (ResetGainDefaultsForModel zeroes them, setup.cs:24027-24046
+// [v2.10.3.13]). Only ANVELINAPRO3 has a table (kAnvelinaPro3Adjust).
+float defaultPaAdjustForBand(HPSDRModel model, Band band, int step) noexcept {
+    constexpr int kFirst = static_cast<int>(Band::Band80m);
+    const int b = static_cast<int>(band);
+    if (model != HPSDRModel::ANVELINAPRO3 || step < 0 || step >= 9
+        || b < kFirst || b > static_cast<int>(Band::Band30m)) {
+        return 0.0f;
+    }
+    return kAnvelinaPro3Adjust[b - kFirst][step];
 }
 
 }  // namespace NereusSDR

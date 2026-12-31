@@ -165,6 +165,26 @@ private slots:
         QCOMPARE(p.getGainForBand(Band::Band120m), 1000.0f);
     }
 
+    // ── 5c. Reset loads the model's default adjusts ──────────────────────
+    // Thetis zeroes them (setup.cs:24027-24046 [v2.10.3.13]); ANVELINAPRO3
+    // has calibrated ones on 80 m to 30 m.
+    void reset_loads_default_adjusts() {
+        PaProfile anv(QStringLiteral("anv"), HPSDRModel::ANVELINAPRO3, true);
+        QCOMPARE(anv.getGainForBand(Band::Band20m), 47.6f);
+        anv.setAdjust(Band::Band20m, 0, 1.0f);
+        anv.resetGainDefaultsForModel(HPSDRModel::ANVELINAPRO3);
+        QCOMPARE(anv.getAdjust(Band::Band20m, 0), 0.0f);
+        QCOMPARE(anv.getGainForBand(Band::Band80m), 50.6f);
+        QCOMPARE(anv.getAdjust(Band::Band80m, 0), 4.6f);
+        // Another model's reset leaves none of them.
+        anv.resetGainDefaultsForModel(HPSDRModel::ANAN_G2);
+        for (int n = 0; n < PaProfile::kBandCount; ++n) {
+            for (int step = 0; step < PaProfile::kDriveSteps; ++step) {
+                QCOMPARE(anv.getAdjust(static_cast<Band>(n), step), 0.0f);
+            }
+        }
+    }
+
     // ── 6. copySettings deep-copies gainValues + gainAdjust + maxPower ───
     // Thetis setup.cs:24004-24026 [v2.10.3.13].
     void copy_settings_deep_copies_all_fields() {

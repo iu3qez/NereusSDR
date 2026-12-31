@@ -200,8 +200,9 @@ public:
     bool bandRowEquals(const PaProfile& other, Band b) const noexcept;
 
     /// Re-seed the gain table from `defaultPaGainsForBand(m, band)` for
-    /// every band, zero the drive adjusts, and clear the max-power use
-    /// flags. Updates `m_model` to `m`. Faithful port of Thetis
+    /// every band, load the drive adjusts from `defaultPaAdjustForBand`
+    /// (0 except ANVELINAPRO3; Thetis zeroes them), and clear the max-power
+    /// use flags. Updates `m_model` to `m`. Port of Thetis
     /// `ResetGainDefaultsForModel` (setup.cs:24027-24046 [v2.10.3.13]).
     void resetGainDefaultsForModel(HPSDRModel m);
 
