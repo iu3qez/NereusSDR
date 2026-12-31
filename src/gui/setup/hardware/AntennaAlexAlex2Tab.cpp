@@ -42,6 +42,11 @@
 //   2026-10-13 - Reset only this page's HPF and LPF frequency edges.
 //                 J.J. Boyd (KG4VCF), with AI-assisted implementation
 //                 via OpenAI Codex.
+//   2026-12-19 - The HPF and LPF band forms drop the style's own layout
+//                margins, which made the tab 4 px wider than an 820 px
+//                Setup window and indented the band rows past the rest of
+//                their group. Simo Fabris (IU3QEZ), AI-assisted via
+//                Anthropic Claude Code.
 // =================================================================
 //
 //=================================================================
@@ -339,6 +344,13 @@ AntennaAlexAlex2Tab::AntennaAlexAlex2Tab(RadioModel* model, QWidget* parent)
     hpfFormLayout->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
     hpfFormLayout->setHorizontalSpacing(6);
     hpfFormLayout->setVerticalSpacing(4);
+    // A QFormLayout installed on a widget takes the style's own layout
+    // margins (9 px a side here); AntennaAlexAlex1Tab adds its form to the
+    // group's box layout instead and so pays nothing. Those 18 px put the
+    // group 4 px wider than the tab in an 820 px Setup window, and indented
+    // the band rows past the LED row and the master check box above them.
+    // hpfVBox already keeps 8 px around the whole group.
+    hpfFormLayout->setContentsMargins(0, 0, 0, 0);
 
     m_hpfRows.reserve(hpfBands().size());
     for (const HpfBandEntry& band : hpfBands()) {
@@ -443,6 +455,8 @@ AntennaAlexAlex2Tab::AntennaAlexAlex2Tab(RadioModel* model, QWidget* parent)
     lpfFormLayout->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
     lpfFormLayout->setHorizontalSpacing(6);
     lpfFormLayout->setVerticalSpacing(4);
+    // The same 18 px as the HPF form above: lpfVBox keeps the 8 px.
+    lpfFormLayout->setContentsMargins(0, 0, 0, 0);
 
     m_lpfRows.reserve(lpfBands().size());
     for (const LpfBandEntry& band : lpfBands()) {
